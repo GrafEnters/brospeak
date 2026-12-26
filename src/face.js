@@ -47,13 +47,24 @@ export function drawFace(box, name) {
     <g class="mouth" clip-path="url(#${id})"><rect class="ink" x="70" y="94" width="60" height="44"/><ellipse class="tongue" cx="104" cy="136" rx="17" ry="11"/>${pick(TEETH, seed, 21)}</g>
     <path class="zip line" d="M70 116h60M78 109v14M89 109v14M100 109v14M111 109v14M122 109v14"/>
   </svg>`
-  box.style.setProperty('--blink', `${-(seed % 50) / 10}s`)
+  box.jaw = box.querySelector('.jaw')
+  box.openness = null
 }
 
 export function openMouth(box, level) {
-  const open = level > 0.012 ? Math.min(1, 0.25 + level * 6) : 0
+  // Десяти положений рта хватает, а браузер не перерисовывает лицо без нужды.
+  const open = level > 0.012 ? Math.min(10, Math.ceil(2 + level * 60)) / 10 : 0
   if (box.openness === open) return
   box.openness = open
-  box.style.setProperty('--open', open.toFixed(2))
+  if (box.jaw) box.jaw.style.transform = `scale(${0.7 + open * 0.4}, ${open})`
   box.classList.toggle('talking', open > 0)
 }
+
+// Моргает по одному лицу за раз. Бесконечная CSS-анимация заставляла бы рисовать страницу 60 раз в секунду.
+const still = matchMedia('(prefers-reduced-motion: reduce)')
+setInterval(() => {
+  if (document.hidden || still.matches) return
+  const faces = document.querySelectorAll('.tile:not(.has-video) .face .eyes, #my-face .eyes')
+  const eyes = faces[Math.floor(Math.random() * faces.length)]
+  eyes?.checkVisibility() && eyes.animate([{transform: 'none'}, {transform: 'scaleY(.08)'}, {transform: 'none'}], 170)
+}, 1700)

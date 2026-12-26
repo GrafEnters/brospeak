@@ -53,7 +53,6 @@
       <div class="head">
         <h2>Саундпад</h2>
         <button class="plain" id="stop">Стоп</button>
-        <button class="plain" id="add-sound">Добавить</button>
         <input type="file" id="sound-file" accept="audio/*,video/mp4,video/webm" multiple hidden>
       </div>
       <div id="pads"></div>
@@ -91,18 +90,23 @@
 <dialog id="settings">
   <form method="dialog">
     <h2>Настройки</h2>
+    <div class="scroll">
     <label>Микрофон <select id="s-mic"></select></label>
     <label>Камера <select id="s-cam"></select></label>
     <label id="s-out-box">Куда выводить звук <select id="s-out"></select></label>
     <label class="check"><input type="checkbox" id="s-noise"> Убирать шум</label>
     <label class="check"><input type="checkbox" id="s-echo"> Убирать эхо</label>
     <label class="check"><input type="checkbox" id="s-gain"> Выравнивать громкость голоса</label>
-    <h3>Ретранслятор (TURN)</h3>
-    <p class="hint">Нужен, только если прямое соединение не проходит. Данные попадут в ссылку-приглашение, чтобы друзьям не пришлось их вводить. Изменения сработают при следующем входе.</p>
+    <details id="s-more">
+      <summary>Экспериментальные функции</summary>
+      <h3>Ретранслятор (TURN)</h3>
+      <p class="hint">Нужен, только если звонок не соединяется. Данные попадут в приглашение. Сработает при следующем входе.</p>
     <label>Адреса через запятую <input id="s-turn" placeholder="turns:turn.example.com:443?transport=tcp" autocomplete="off" spellcheck="false"></label>
     <label>Логин <input id="s-user" autocomplete="off" spellcheck="false"></label>
     <label>Пароль <input id="s-pass" type="password" autocomplete="new-password"></label>
     <label class="check"><input type="checkbox" id="s-relay"> Соединяться только через TURN (друзья не увидят твой IP)</label>
+    </details>
+    </div>
     <p id="s-error" class="error" role="alert"></p>
     <div class="row"><button class="primary" id="s-save" value="ok">Сохранить</button><button class="plain" value="">Отмена</button></div>
   </form>

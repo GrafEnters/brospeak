@@ -17,14 +17,24 @@ const profiles = new WeakMap()
 
 export const setTrackProfile = (track, profile) => profiles.set(track, profile)
 
-export async function applyProfile(sender) {
-  const profile = sender.track && profiles.get(sender.track)
-  if (!profile) return
-  const params = sender.getParameters()
-  if (!params.encodings?.length) return
-  params.encodings[0].maxBitrate = profile.maxBitrate
-  if (profile.degradation) params.degradationPreference = profile.degradation
-  await sender.setParameters(params).catch(() => {})
+// Настройки одного отправителя меняются строго по очереди, иначе браузер отбросит одну из правок.
+const queues = new WeakMap()
+
+/** paused: друг свернул вкладку, видео для него не кодируем и не отправляем. */
+export function applyProfile(sender, paused = false) {
+  const run = async () => {
+    const profile = sender.track && profiles.get(sender.track)
+    if (!profile) return
+    const params = sender.getParameters()
+    if (!params.encodings?.length) return
+    params.encodings[0].maxBitrate = profile.maxBitrate
+    params.encodings[0].active = !(paused && sender.track.kind === 'video')
+    if (profile.degradation) params.degradationPreference = profile.degradation
+    await sender.setParameters(params)
+  }
+  const next = (queues.get(sender) ?? Promise.resolve()).then(run).catch(() => {})
+  queues.set(sender, next)
+  return next
 }
 
 export class TunedPeerConnection extends RTCPeerConnection {

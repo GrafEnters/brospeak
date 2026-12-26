@@ -36,6 +36,7 @@ const open = async (browser, name, url, viewport = {width: 1280, height: 800}) =
   if (process.env.TURN) {
     const [url, user, pass] = process.env.TURN.split(',')
     await page.click('[data-open=settings]')
+    await page.click('#s-more summary')
     // Второму участнику адрес должен прийти из приглашения.
     if (name === 'Аня') {
       await page.fill('#s-turn', url)
@@ -125,6 +126,14 @@ try {
   await b.screenshot({path: `${OUT}/link.png`})
   console.log('     ' + (await b.innerText('#link')).replace(/\n+/g, ' | '))
   await b.click('[data-close]')
+
+  // Свернул вкладку: видео ему не шлём, развернул: картинка возвращается.
+  const active = () => { const {mesh} = brospeak; return mesh.connection([...mesh.peers.values()][0]).getSenders().filter(s => s.track?.kind === 'video').every(s => s.getParameters().encodings[0].active) }
+  const hide = hidden => { Object.defineProperty(document, 'hidden', {value: hidden, configurable: true}); document.dispatchEvent(new Event('visibilitychange')) }
+  await b.evaluate(hide, true)
+  check('свернул вкладку, видео не шлётся', await until(a, `!(${active})()`, null, 9000))
+  await b.evaluate(hide, false)
+  check('развернул, видео снова идёт', await until(a, active, null, 5000))
 
   await a.click('#b-screen')
   check('экран убирается', await until(b, () => !document.querySelector('.tile.screen')))

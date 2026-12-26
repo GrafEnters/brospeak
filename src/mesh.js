@@ -15,7 +15,8 @@ const cleanState = raw => ({
   muted: Boolean(raw?.muted),
   deaf: Boolean(raw?.deaf),
   cam: Boolean(raw?.cam),
-  screen: Boolean(raw?.screen)
+  screen: Boolean(raw?.screen),
+  watching: raw?.watching !== false
 })
 
 /**
@@ -117,7 +118,9 @@ export class Mesh extends EventTarget {
     }
     this.#owners.set(key, id)
     peer.links.set(net, peerId)
+    const watchingChanged = peer.state.watching !== state.watching
     peer.state = state
+    if (watchingChanged) this.retune(peer)
     this.#emit(isNew ? 'join' : 'state', {peer})
     if (!peer.active) this.#activate(peer, net)
     for (const [kind, stream] of Object.entries(this.#early.get(key) ?? {})) {
@@ -169,7 +172,7 @@ export class Mesh extends EventTarget {
 
   retune(peer) {
     for (const p of peer ? [peer] : this.peers.values()) {
-      this.connection(p)?.getSenders().forEach(applyProfile)
+      this.connection(p)?.getSenders().forEach(sender => applyProfile(sender, !p.state.watching))
     }
   }
 

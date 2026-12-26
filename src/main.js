@@ -5,9 +5,13 @@ import {AudioEngine} from './audio.js'
 import {SCREEN_PRESETS} from './config.js'
 import {checkNetwork, linkStats} from './diag.js'
 import {colorOf, drawFace, openMouth} from './face.js'
-import {Mesh} from './mesh.js'
+import {burst, icon} from './icons.js'
 import {setTrackProfile} from './rtc.js'
 import {addSound, builtinSounds, removeSound, savedSounds} from './sounds.js'
+
+// Сетевая часть тяжёлая: грузится параллельно и не задерживает показ страницы.
+const network$ = import('./mesh.js')
+network$.catch(() => {})
 
 const $ = id => document.getElementById(id)
 const el = (tag, props = {}, ...children) => {
@@ -108,7 +112,7 @@ function makeTile(key, {kind, self}) {
   const avatar = el('div', {className: 'avatar'})
   const title = el('b')
   const note = el('small')
-  const bar = el('div', {className: 'bar'}, el('div', {className: 'who'}, title, note))
+  const controls = el('div', {className: 'controls'})
   const tile = {root, video, avatar, title, note, kind, self}
   if (!self) {
     const range = el('input', {type: 'range', min: 0, max: 2, step: 0.05, title: 'Громкость. Двойной щелчок вернёт 100%'})
@@ -119,10 +123,9 @@ function makeTile(key, {kind, self}) {
     tile.onVolume = () => {}
     range.oninput = () => { show(); tile.onVolume(Number(range.value)) }
     range.ondblclick = () => { range.value = 1; range.oninput() }
-    box.onclick = event => event.stopPropagation()
     tile.volumeBox = box
     tile.range = range
-    bar.append(box)
+    controls.append(box)
   }
   const full = el('button', {title: 'На весь экран', ariaLabel: 'На весь экран'})
   full.innerHTML = '<svg><use href="#i-full"/></svg>'
@@ -133,8 +136,9 @@ function makeTile(key, {kind, self}) {
   }
   tile.full = full
   full.hidden = true
-  bar.append(full)
-  root.append(video, avatar, bar)
+  controls.append(full)
+  controls.onclick = event => event.stopPropagation()
+  root.append(video, avatar, el('div', {className: 'who'}, title, note), controls)
   root.onclick = () => {
     pinned = pinned === key ? null : key
     layout()
@@ -175,14 +179,6 @@ function mood(tile, {muted, deaf}) {
   tile.root.classList.toggle('deaf', Boolean(deaf))
 }
 
-// Название звука всплывает над тем, кто его включил.
-function shout(tile, name) {
-  if (!tile) return
-  tile.root.querySelector('.shout')?.remove()
-  const pop = el('div', {className: 'shout', textContent: name})
-  tile.root.append(pop)
-  setTimeout(() => pop.remove(), 2200)
-}
 
 function layout() {
   const screen = [...tiles].findLast(([, t]) => t.kind === 'screen' && !t.self)?.[0]
@@ -380,6 +376,7 @@ function listen() {
     renderPeer(peer)
     renderStatus()
     engine.chime(true)
+    setTimeout(measure, 1000)
     note(`${peer.state.name} в звонке`)
   })
   on('state', ({peer}) => renderPeer(peer))
@@ -404,18 +401,19 @@ function listen() {
     }
   })
   on('sound', ({peer, name}) => {
-    note(`${peer.state.name} включает «${name}»`)
-    shout(tiles.get(peer.id), name)
+    const tile = tiles.get(peer.id)
+    if (tile) burst(tile.root, name)
   })
   on('fail', ({turn}) => {
     if (mesh.peers.size) return
     toast(turn
       ? 'Друг найден, но соединение не проходит даже через TURN. Проверь его адрес, логин и пароль.'
-      : 'Друг найден, но прямое соединение не проходит. Попробуйте оба выключить VPN. Если не поможет, нужен TURN в настройках.', 20_000)
+      : 'Друг найден, но прямое соединение не проходит. Попробуйте оба выключить VPN. Если не поможет, нужен TURN: он в экспериментальных функциях.', 20_000)
   })
 }
 
 function meters() {
+  if (document.hidden) return
   const speaking = (key, tile, active) => {
     const level = active ? engine.level(key) : 0
     openMouth(tile.avatar, level)
@@ -430,6 +428,7 @@ function meters() {
 }
 
 async function measure() {
+  if (document.hidden) return
   for (const peer of [...mesh?.peers.values() ?? []]) {
     const pc = mesh?.connection(peer)
     if (!pc || pc.connectionState === 'closed') continue
@@ -470,8 +469,9 @@ async function enter(event) {
     engine.setPadVolume(settings.pad)
     const hasMic = await startMic()
     engine.setMuted(!hasMic)
-    me = {name, muted: !hasMic, deaf: false, cam: false, screen: false}
+    me = {name, muted: !hasMic, deaf: false, cam: false, screen: false, watching: true}
 
+    const {Mesh} = await network$
     const debug = new URLSearchParams(location.search)
     mesh = new Mesh({room: link.room, state: me, turn: turnServer(), relayOnly: settings.relayOnly, only: debug.get('net')})
     if (debug.has('debug')) Object.assign(window, {brospeak: {mesh, engine}})
@@ -485,10 +485,9 @@ async function enter(event) {
     renderMe()
     renderStatus()
     note('Отправь друзьям приглашение. Кто откроет ссылку, сразу попадёт сюда.')
-    sounds = builtinSounds(engine.ctx)
     renderPads()
-    loadSaved()
-    timers = [setInterval(meters, 70), setInterval(measure, 2000)]
+    loadSounds()
+    timers = [setInterval(meters, 60), setInterval(measure, 3000)]
     keepAwake()
   } catch (error) {
     console.error(error)
@@ -499,12 +498,16 @@ async function enter(event) {
   }
 }
 
-async function loadSaved() {
+async function loadSounds() {
   const current = engine
+  const builtin = await builtinSounds(current.ctx)
+  if (engine !== current) return
+  sounds = [...builtin, ...sounds.filter(s => s.custom)]
+  renderPads()
   try {
     const saved = await savedSounds(current.ctx)
     if (engine !== current) return
-    sounds.push(...saved)
+    sounds.push(...saved.filter(s => !sounds.some(known => known.id === s.id)))
     renderPads()
   } catch {
     toast('Свои звуки не загрузились: браузер не дал доступ к хранилищу.')
@@ -523,6 +526,7 @@ async function leave() {
   for (const kind of ['cam', 'screen']) mesh?.streams.get(kind)?.getTracks().forEach(t => t.stop())
   const [oldMesh, oldEngine] = [mesh, engine]
   mesh = engine = null
+  sounds = []
   wakeLock?.release().catch(() => {})
   wakeLock = null
   for (const key of [...tiles.keys()]) dropTile(key)
@@ -581,13 +585,17 @@ function playSound(sound, pad) {
     if (--pad.plays === 0) pad.classList.remove('playing')
   })
   mesh.sound(sound.name)
-  shout(tiles.get('me'), sound.name)
+  burst(tiles.get('me').root, sound.name)
 }
+
+const addPad = el('div', {className: 'pad add'}, el('button', {textContent: '+', title: 'Добавить свой звук', ariaLabel: 'Добавить свой звук'}))
+addPad.firstChild.onclick = () => $('sound-file').click()
 
 function renderPads() {
   $('pads').replaceChildren(...sounds.map((sound, index) => {
     const pad = el('div', {className: 'pad'})
-    const button = el('button', {textContent: sound.name, title: sound.name})
+    const button = el('button', {title: sound.name, ariaLabel: sound.name}, icon(sound.name))
+    if (sound.custom) button.append(el('span', {textContent: sound.name}))
     button.onclick = () => playSound(sound, pad)
     pad.append(button)
     if (index < 9) pad.append(el('kbd', {textContent: index + 1}))
@@ -602,7 +610,7 @@ function renderPads() {
       pad.append(remove)
     }
     return pad
-  }))
+  }), addPad)
 }
 
 async function addFiles(files) {
@@ -642,6 +650,7 @@ async function openSettings() {
   $('s-user').value = settings.turn?.username ?? ''
   $('s-pass').value = settings.turn?.credential ?? ''
   $('s-relay').checked = settings.relayOnly
+  $('s-more').open = false
   $('s-error').textContent = ''
 }
 
@@ -652,6 +661,7 @@ async function saveSettings(event) {
     if ($('s-relay').checked && !turn && !link.turn) throw new Error('Чтобы соединяться только через TURN, укажи его адрес')
   } catch (error) {
     event.preventDefault()
+    $('s-more').open = true
     $('s-error').textContent = error.message
     return
   }
@@ -698,7 +708,7 @@ const networkRows = n => [
   ['Посредники MQTT', `${n.mqtt[0]} из ${n.mqtt[1]}`],
   ['Прямой трафик (UDP)', n.udp ? 'проходит' : 'не проходит'],
   ['NAT', !n.udp ? 'неизвестно' : n.strict ? 'строгий' : 'обычный'],
-  ['TURN', n.relay == null ? 'не настроен' : n.relay ? 'работает' : 'не отвечает']
+  ...(n.relay == null ? [] : [['TURN', n.relay ? 'работает' : 'не отвечает']])
 ]
 
 function verdict(n) {
@@ -787,7 +797,6 @@ $('chat').onsubmit = event => {
 }
 
 $('stop').onclick = () => engine.stopSounds()
-$('add-sound').onclick = () => $('sound-file').click()
 $('sound-file').onchange = async event => {
   const files = [...event.target.files]
   event.target.value = ''
@@ -833,7 +842,15 @@ addEventListener('hashchange', async () => {
   if (mesh && readLink().room !== link.room) await leave()
   else if (!mesh) renderLobby()
 })
-document.addEventListener('visibilitychange', keepAwake)
+let hiddenTimer
+document.addEventListener('visibilitychange', () => {
+  keepAwake()
+  // Вкладку свернули или закрыла игра: просим друзей не слать видео, пока его никто не видит.
+  clearTimeout(hiddenTimer)
+  if (!mesh) return
+  if (document.hidden) hiddenTimer = setTimeout(() => mesh && update({watching: false}), 4000)
+  else if (!me.watching) update({watching: true})
+})
 navigator.mediaDevices?.addEventListener?.('devicechange', () => $('settings').open && fillDevices())
 addEventListener('pagehide', () => { mesh?.leave() })
 addEventListener('beforeunload', event => { if (mesh?.peers.size) event.preventDefault() })
