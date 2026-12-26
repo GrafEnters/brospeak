@@ -1,0 +1,795 @@
+import {AudioEngine} from './audio.js'
+import {SCREEN_PRESETS} from './config.js'
+import {checkNetwork, linkStats} from './diag.js'
+import {Mesh} from './mesh.js'
+import {setTrackProfile} from './rtc.js'
+import {addSound, builtinSounds, removeSound, savedSounds} from './sounds.js'
+
+const $ = id => document.getElementById(id)
+const el = (tag, props = {}, ...children) => {
+  const node = Object.assign(document.createElement(tag), props)
+  node.append(...children)
+  return node
+}
+
+// ---------- Настройки ----------
+
+const DEFAULTS = {
+  name: '', mic: '', cam: '', out: '', noise: true, echo: true, gain: true,
+  pad: 0.6, preset: 'normal', turn: null, relayOnly: false, volumes: {}
+}
+const settings = (() => {
+  try {
+    return {...DEFAULTS, ...JSON.parse(localStorage.getItem('brospeak'))}
+  } catch {
+    return {...DEFAULTS}
+  }
+})()
+const save = patch => {
+  Object.assign(settings, patch)
+  try { localStorage.setItem('brospeak', JSON.stringify(settings)) } catch {}
+}
+
+const parseTurn = (urls, username, credential) => {
+  const list = urls.split(',').map(u => u.trim()).filter(Boolean)
+  if (!list.length) return null
+  if (list.some(u => !/^turns?:[^\s]+$/i.test(u))) throw new Error('Адрес TURN должен начинаться с turn: или turns:')
+  if (!username || !credential) throw new Error('Для TURN нужны логин и пароль')
+  return {urls: list, username, credential}
+}
+
+// ---------- Комната и ссылка ----------
+// Всё после # браузер не отправляет на сервер: ключ комнаты знают только те, у кого есть ссылка.
+
+const random = length => Array.from(crypto.getRandomValues(new Uint8Array(length)), n => (n % 32).toString(32)).join('')
+const newRoom = () => `${random(8)}.${random(24)}`
+
+function readLink() {
+  const [room, ...rest] = location.hash.slice(1).split('&')
+  if (!/^\w{8}\.\w{24}$/.test(room)) return {}
+  try {
+    const packed = rest.find(p => p.startsWith('t='))?.slice(2)
+    if (!packed) return {room}
+    const bytes = Uint8Array.from(atob(packed.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0))
+    const [urls, user, pass] = JSON.parse(new TextDecoder().decode(bytes))
+    return {room, turn: parseTurn(String(urls), String(user), String(pass))}
+  } catch {
+    return {room}
+  }
+}
+
+let link = readLink()
+const turnServer = () => settings.turn ?? link.turn ?? null
+
+function inviteUrl() {
+  const turn = turnServer()
+  const url = `${location.origin}${location.pathname}#${link.room}`
+  if (!turn) return url
+  const bytes = new TextEncoder().encode(JSON.stringify([turn.urls.join(','), turn.username, turn.credential]))
+  return `${url}&t=${btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
+}
+
+// ---------- Мелочи интерфейса ----------
+
+let toastTimer
+function toast(message, ms = 5000) {
+  $('toast').textContent = message
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { $('toast').textContent = '' }, ms)
+}
+
+async function copy(value, message) {
+  try {
+    await navigator.clipboard.writeText(value)
+    toast(message)
+  } catch {
+    prompt('Скопируй отсюда:', value)
+  }
+}
+
+const mediaError = (error, what) => ({
+  NotAllowedError: `${what}: доступ запрещён. Разреши его в значке слева от адреса страницы.`,
+  NotFoundError: `${what}: устройство не найдено.`,
+  NotReadableError: `${what}: устройство занято другой программой.`
+})[error?.name] ?? `${what}: не получилось включить (${error?.message ?? error}).`
+
+const COLORS = ['#f2b84b', '#8fd14f', '#6cc5d9', '#f08a6c', '#c5a3e6', '#e6dc6a']
+const colorOf = name => COLORS[[...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % COLORS.length]
+
+// ---------- Плитки ----------
+
+const tiles = new Map() // ключ -> {root, video, ...}
+let pinned = null
+
+function makeTile(key, {kind, self}) {
+  const root = el('article', {className: `tile ${kind} ${self ? 'self' : ''}`})
+  const video = el('video', {autoplay: true, playsInline: true, muted: true, hidden: true})
+  const avatar = el('div', {className: 'avatar'})
+  const title = el('b')
+  const note = el('small')
+  const bar = el('div', {className: 'bar'}, el('div', {className: 'who'}, title, note))
+  const tile = {root, video, avatar, title, note, kind, self}
+  if (!self) {
+    const range = el('input', {type: 'range', min: 0, max: 2, step: 0.05, title: 'Громкость. Двойной щелчок вернёт 100%'})
+    const output = el('output')
+    const box = el('label', {}, range, output)
+    const show = () => { output.textContent = `${Math.round(range.value * 100)}%` }
+    tile.setVolume = value => { range.value = value; show() }
+    tile.onVolume = () => {}
+    range.oninput = () => { show(); tile.onVolume(Number(range.value)) }
+    range.ondblclick = () => { range.value = 1; range.oninput() }
+    box.onclick = event => event.stopPropagation()
+    tile.volumeBox = box
+    tile.range = range
+    bar.append(box)
+  }
+  const full = el('button', {title: 'На весь экран', ariaLabel: 'На весь экран'})
+  full.innerHTML = '<svg><use href="#i-full"/></svg>'
+  full.onclick = event => {
+    event.stopPropagation()
+    if (document.fullscreenElement) document.exitFullscreen()
+    else root.requestFullscreen?.().catch(() => {})
+  }
+  tile.full = full
+  full.hidden = true
+  bar.append(full)
+  root.append(video, avatar, bar)
+  root.onclick = () => {
+    pinned = pinned === key ? null : key
+    layout()
+  }
+  tiles.set(key, tile)
+  $('stage').append(root)
+  layout()
+  return tile
+}
+
+function dropTile(key) {
+  const tile = tiles.get(key)
+  if (!tile) return
+  tile.video.srcObject = null
+  tile.root.remove()
+  tiles.delete(key)
+  if (pinned === key) pinned = null
+  layout()
+}
+
+function showVideo(tile, stream) {
+  if (tile.video.srcObject !== stream) tile.video.srcObject = stream
+  tile.video.hidden = tile.full.hidden = !stream
+  tile.root.classList.toggle('has-video', Boolean(stream))
+  if (stream) tile.video.play().catch(() => {})
+}
+
+function nameTile(tile, name) {
+  tile.title.textContent = tile.kind === 'screen' ? `Экран: ${name}` : name
+  if (tile.range) tile.range.ariaLabel = `Громкость: ${tile.title.textContent}`
+  if (tile.kind === 'screen') return
+  tile.avatar.textContent = [...name][0]?.toUpperCase() ?? '?'
+  tile.avatar.style.background = colorOf(name)
+}
+
+function layout() {
+  const screen = [...tiles].findLast(([, t]) => t.kind === 'screen' && !t.self)?.[0]
+  const focus = tiles.has(pinned) ? pinned : screen
+  $('stage').classList.toggle('focused', Boolean(focus) && tiles.size > 1)
+  for (const [key, tile] of tiles) tile.root.classList.toggle('focus', key === focus)
+}
+
+// ---------- Звонок ----------
+
+let engine = null
+let mesh = null
+let me = {}
+let timers = []
+let wakeLock = null
+let sounds = []
+
+const processing = () => ({echo: settings.echo, noise: settings.noise, gain: settings.gain})
+
+async function startMic() {
+  try {
+    const stream = await engine.setMic(settings.mic, processing())
+    stream.getAudioTracks()[0].onended = () => {
+      engine?.dropMic()
+      setMuted(true)
+      toast('Микрофон отключился. Выбери другой в настройках.')
+    }
+    return true
+  } catch (error) {
+    toast(mediaError(error, 'Микрофон'), 9000)
+    return false
+  }
+}
+
+function update(patch) {
+  Object.assign(me, patch)
+  mesh?.setState(me)
+  renderMe()
+}
+
+function renderMe() {
+  const button = (id, className, active, label) => {
+    $(id).classList.toggle(className, active)
+    $(id).ariaPressed = String(active)
+    $(id).querySelector('span').textContent = label
+  }
+  button('b-mic', 'off', me.muted, me.muted ? 'Микрофон выкл.' : 'Микрофон')
+  button('b-deaf', 'off', me.deaf, me.deaf ? 'Звук выкл.' : 'Звук')
+  button('b-cam', 'on', me.cam, me.cam ? 'Камера вкл.' : 'Камера')
+  button('b-screen', 'on', me.screen, me.screen ? 'Остановить' : 'Экран')
+  const tile = tiles.get('me')
+  if (tile) {
+    nameTile(tile, me.name)
+    tile.title.textContent = `${me.name} (ты)`
+    tile.note.textContent = [me.muted && 'микрофон выключен', me.deaf && 'звук выключен'].filter(Boolean).join(', ')
+  }
+}
+
+async function setMuted(muted) {
+  if (!muted && !engine.micStream && !await startMic()) return
+  engine.setMuted(muted)
+  update({muted})
+}
+
+function setDeaf(deaf) {
+  engine.setDeaf(deaf)
+  update({deaf})
+}
+
+async function toggleCam() {
+  const current = mesh.streams.get('cam')
+  if (current) {
+    mesh.unpublish('cam')
+    current.getTracks().forEach(t => t.stop())
+    showVideo(tiles.get('me'), null)
+    return update({cam: false})
+  }
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {...(settings.cam ? {deviceId: {ideal: settings.cam}} : {}), width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 30}}
+    })
+    if (!mesh) return stream.getTracks().forEach(t => t.stop())
+    const [track] = stream.getVideoTracks()
+    setTrackProfile(track, {maxBitrate: 1_200_000})
+    track.onended = () => mesh?.streams.get('cam') === stream && toggleCam()
+    mesh.publish('cam', stream)
+    showVideo(tiles.get('me'), stream)
+    update({cam: true})
+  } catch (error) {
+    toast(mediaError(error, 'Камера'), 9000)
+  }
+}
+
+function stopScreen() {
+  const stream = mesh?.streams.get('screen')
+  if (!stream) return
+  mesh.unpublish('screen')
+  stream.getTracks().forEach(t => t.stop())
+  dropTile('me:screen')
+  update({screen: false})
+}
+
+async function startScreen(presetName) {
+  const preset = SCREEN_PRESETS[presetName] ?? SCREEN_PRESETS.normal
+  let stream
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {height: {ideal: preset.height}, frameRate: {ideal: preset.fps}},
+      audio: {echoCancellation: false, noiseSuppression: false, autoGainControl: false, restrictOwnAudio: true},
+      systemAudio: 'include',
+      windowAudio: 'window',
+      surfaceSwitching: 'include',
+      selfBrowserSurface: 'exclude'
+    })
+  } catch (error) {
+    if (error.name !== 'NotAllowedError') toast(mediaError(error, 'Экран'))
+    return
+  }
+  if (!mesh) return stream.getTracks().forEach(t => t.stop())
+  stopScreen()
+  const [video] = stream.getVideoTracks()
+  const [audio] = stream.getAudioTracks()
+  video.contentHint = preset.hint
+  setTrackProfile(video, {
+    maxBitrate: preset.bitrate,
+    codec: preset.hint === 'motion' ? 'video/h264' : null, // H.264 чаще всего кодирует видеокарта
+    degradation: preset.hint === 'motion' ? 'maintain-framerate' : 'maintain-resolution'
+  })
+  if (audio) setTrackProfile(audio, {maxBitrate: 192_000})
+  video.onended = stopScreen
+  mesh.publish('screen', stream)
+  const tile = makeTile('me:screen', {kind: 'screen', self: true})
+  nameTile(tile, me.name)
+  tile.avatar.textContent = 'Друзья видят твой экран'
+  tile.note.textContent = audio ? 'со звуком' : 'без звука'
+  update({screen: true})
+}
+
+// Громкость запоминается по имени друга: идентификаторы каждый раз новые.
+function bindVolume(tile, peer, kind) {
+  const audioKey = `${peer.id}:${kind}`
+  const saveKey = `${kind}:${peer.state.name}`
+  const value = settings.volumes[saveKey] ?? 1
+  tile.setVolume(value)
+  tile.onVolume = next => {
+    engine.setVolume(audioKey, next)
+    save({volumes: {...settings.volumes, [saveKey]: next}})
+  }
+  return value
+}
+
+function renderPeer(peer) {
+  const {state} = peer
+  const tile = tiles.get(peer.id)
+  if (!tile) return
+  nameTile(tile, state.name)
+  showVideo(tile, state.cam ? peer.cam ?? null : null)
+  const flags = [state.muted && 'микрофон выключен', state.deaf && 'не слышит звонок'].filter(Boolean).join(', ')
+  tile.note.textContent = flags || (peer.info ? `${peer.info.relay ? 'через TURN' : 'напрямую'}, ${peer.info.ping ?? '…'} мс` : 'соединяемся')
+
+  const key = `${peer.id}:screen`
+  if (state.screen && peer.screen) {
+    let screen = tiles.get(key)
+    if (!screen) {
+      screen = makeTile(key, {kind: 'screen'})
+      engine.attach(key, peer.screen, bindVolume(screen, peer, 'screen'))
+      screen.volumeBox.hidden = !peer.screen.getAudioTracks().length
+      nameTile(screen, state.name)
+    } else if (screen.video.srcObject !== peer.screen) {
+      engine.attach(key, peer.screen, Number(screen.range.value))
+      screen.volumeBox.hidden = !peer.screen.getAudioTracks().length
+    }
+    showVideo(screen, peer.screen)
+    screen.note.textContent = peer.info?.video ?? ''
+  } else {
+    if (!state.screen) peer.screen = null
+    engine.detach(key)
+    dropTile(key)
+  }
+}
+
+function renderStatus() {
+  const count = mesh?.peers.size ?? 0
+  $('status').textContent = count ? `В звонке: ${count + 1}` : 'Ищем друзей'
+  $('status').classList.toggle('ok', count > 0)
+}
+
+function listen() {
+  const on = (type, handler) => mesh.addEventListener(type, event => handler(event.detail))
+  on('join', ({peer}) => {
+    const tile = makeTile(peer.id, {kind: 'cam'})
+    bindVolume(tile, peer, 'mic')
+    renderPeer(peer)
+    renderStatus()
+    engine.chime(true)
+    note(`${peer.state.name} в звонке`)
+  })
+  on('state', ({peer}) => renderPeer(peer))
+  on('stream', ({peer, kind, stream}) => {
+    if (kind === 'mic') engine.attach(`${peer.id}:mic`, stream, Number(tiles.get(peer.id)?.range.value ?? 1))
+    else peer[kind] = stream
+    renderPeer(peer)
+  })
+  on('leave', ({peer}) => {
+    for (const kind of ['mic', 'screen']) engine.detach(`${peer.id}:${kind}`)
+    dropTile(`${peer.id}:screen`)
+    dropTile(peer.id)
+    renderStatus()
+    engine.chime(false)
+    note(`${peer.state.name} больше не в звонке`)
+  })
+  on('chat', ({peer, text}) => {
+    message(peer.state.name, text)
+    if ($('call').classList.contains('no-side')) {
+      const button = $('b-side')
+      button.dataset.unread = Number(button.dataset.unread ?? 0) + 1
+    }
+  })
+  on('sound', ({peer, name}) => note(`${peer.state.name} включает «${name}»`))
+  on('fail', ({turn}) => {
+    if (mesh.peers.size) return
+    toast(turn
+      ? 'Друг найден, но соединение не проходит даже через TURN. Проверь его адрес, логин и пароль.'
+      : 'Друг найден, но прямое соединение не проходит. Попробуйте оба выключить VPN. Если не поможет, нужен TURN в настройках.', 20_000)
+  })
+}
+
+function meters() {
+  const speaking = (key, tile, active) => {
+    if (active && engine.level(key) > 0.012) tile.loudAt = performance.now()
+    tile.root.classList.toggle('speaking', performance.now() - (tile.loudAt ?? -1e4) < 350)
+  }
+  if (tiles.has('me')) speaking('me', tiles.get('me'), !me.muted)
+  for (const peer of mesh.peers.values()) {
+    const tile = tiles.get(peer.id)
+    if (tile) speaking(`${peer.id}:mic`, tile, true)
+  }
+}
+
+async function measure() {
+  for (const peer of [...mesh?.peers.values() ?? []]) {
+    const pc = mesh?.connection(peer)
+    if (!pc || pc.connectionState === 'closed') continue
+    try {
+      // При переходе на запасное соединение счётчики начинаются заново.
+      const {next, ...info} = await linkStats(pc, peer.measured === pc ? peer.counters : {})
+      if (!mesh?.peers.has(peer.id)) continue
+      Object.assign(peer, {counters: next, measured: pc, info})
+      renderPeer(peer)
+    } catch {
+      // Соединение закрылось во время замера.
+    }
+  }
+  if ($('link').open) renderLinks()
+}
+
+async function enter(event) {
+  event.preventDefault()
+  if (mesh || engine) return
+  const name = $('name').value.trim()
+  if (!name) return
+  const fail = message => { $('lobby-error').textContent = message }
+  fail('')
+  if (!globalThis.RTCPeerConnection || !navigator.mediaDevices) {
+    return fail('Браузер не даёт доступ к звонкам. Открой страницу по https в свежем Chrome, Edge, Firefox или Safari.')
+  }
+  $('enter').disabled = true
+  try {
+    save({name})
+    link = readLink()
+    if (!link.room) {
+      link.room = newRoom()
+      history.replaceState(null, '', `#${link.room}`)
+    }
+    engine = new AudioEngine()
+    await engine.ctx.resume()
+    if (settings.out) await engine.setOutput(settings.out).catch(() => {})
+    engine.setPadVolume(settings.pad)
+    const hasMic = await startMic()
+    engine.setMuted(!hasMic)
+    me = {name, muted: !hasMic, deaf: false, cam: false, screen: false}
+
+    const debug = new URLSearchParams(location.search)
+    mesh = new Mesh({room: link.room, state: me, turn: turnServer(), relayOnly: settings.relayOnly, only: debug.get('net')})
+    if (debug.has('debug')) Object.assign(window, {brospeak: {mesh, engine}})
+    listen()
+    mesh.publish('mic', engine.out.stream)
+
+    $('lobby').hidden = true
+    $('call').hidden = false
+    $('call').classList.toggle('no-side', matchMedia('(max-width: 860px)').matches)
+    makeTile('me', {kind: 'cam', self: true})
+    renderMe()
+    renderStatus()
+    note('Отправь друзьям приглашение. Кто откроет ссылку, сразу попадёт сюда.')
+    sounds = builtinSounds(engine.ctx)
+    renderPads()
+    loadSaved()
+    timers = [setInterval(meters, 100), setInterval(measure, 2000)]
+    keepAwake()
+  } catch (error) {
+    console.error(error)
+    await leave()
+    fail(`Не получилось войти: ${error.message}`)
+  } finally {
+    $('enter').disabled = false
+  }
+}
+
+async function loadSaved() {
+  const current = engine
+  try {
+    const saved = await savedSounds(current.ctx)
+    if (engine !== current) return
+    sounds.push(...saved)
+    renderPads()
+  } catch {
+    toast('Свои звуки не загрузились: браузер не дал доступ к хранилищу.')
+  }
+}
+
+async function keepAwake() {
+  if (mesh && document.visibilityState === 'visible') {
+    wakeLock = await navigator.wakeLock?.request('screen').catch(() => null)
+  }
+}
+
+async function leave() {
+  timers.forEach(clearInterval)
+  timers = []
+  for (const kind of ['cam', 'screen']) mesh?.streams.get(kind)?.getTracks().forEach(t => t.stop())
+  const [oldMesh, oldEngine] = [mesh, engine]
+  mesh = engine = null
+  wakeLock?.release().catch(() => {})
+  wakeLock = null
+  for (const key of [...tiles.keys()]) dropTile(key)
+  $('messages').replaceChildren()
+  delete $('b-side').dataset.unread
+  $('call').hidden = true
+  $('lobby').hidden = false
+  renderLobby()
+  await Promise.allSettled([oldMesh?.leave(), oldEngine?.close()])
+}
+
+function renderLobby() {
+  link = readLink()
+  $('name').value ||= settings.name
+  $('enter').textContent = link.room ? 'Войти в звонок' : 'Создать звонок'
+  $('lobby-text').textContent = link.room
+    ? 'Тебя ждут в комнате. Войди, и браузер попросит доступ к микрофону.'
+    : 'Звонок для своих. Создай комнату и отправь друзьям ссылку.'
+}
+
+// ---------- Чат ----------
+
+function push(node) {
+  const box = $('messages')
+  const atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 60
+  box.append(node)
+  while (box.children.length > 500) box.firstChild.remove()
+  if (atEnd) box.scrollTop = box.scrollHeight
+}
+
+const note = text => push(el('p', {className: 'note', textContent: text}))
+
+function message(name, text) {
+  const node = el('p', {}, el('b', {textContent: name}))
+  for (const part of text.split(/(https?:\/\/[^\s<>"]+)/)) {
+    node.append(/^https?:\/\//.test(part) ? el('a', {href: part, textContent: part, target: '_blank', rel: 'noopener noreferrer'}) : part)
+  }
+  push(node)
+}
+
+// ---------- Саундпад ----------
+
+function playSound(sound, pad) {
+  if (!engine) return
+  pad.plays = (pad.plays ?? 0) + 1
+  pad.classList.add('playing')
+  engine.play(sound.buffer, () => {
+    if (--pad.plays === 0) pad.classList.remove('playing')
+  })
+  mesh.sound(sound.name)
+}
+
+function renderPads() {
+  $('pads').replaceChildren(...sounds.map((sound, index) => {
+    const pad = el('div', {className: 'pad'})
+    const button = el('button', {textContent: sound.name, title: sound.name})
+    button.onclick = () => playSound(sound, pad)
+    pad.append(button)
+    if (index < 9) pad.append(el('kbd', {textContent: index + 1}))
+    if (sound.custom) {
+      const remove = el('button', {className: 'remove', textContent: '×', title: 'Удалить', ariaLabel: `Удалить «${sound.name}»`})
+      remove.onclick = async () => {
+        if (!confirm(`Удалить звук «${sound.name}»?`)) return
+        await removeSound(sound.id)
+        sounds = sounds.filter(s => s !== sound)
+        renderPads()
+      }
+      pad.append(remove)
+    }
+    return pad
+  }))
+}
+
+async function addFiles(files) {
+  for (const file of files) {
+    if (!engine) return
+    try {
+      sounds.push(await addSound(engine.ctx, file))
+      renderPads()
+    } catch (error) {
+      toast(`«${file.name}» не добавлен: ${error.message}`)
+    }
+  }
+}
+
+// ---------- Настройки: окно ----------
+
+async function fillDevices() {
+  const devices = await navigator.mediaDevices?.enumerateDevices().catch(() => []) ?? []
+  const fill = (id, kind, current) => {
+    const list = devices.filter(d => d.kind === kind && d.deviceId && d.deviceId !== 'default')
+    $(id).replaceChildren(
+      el('option', {value: '', textContent: 'По умолчанию'}),
+      ...list.map((d, i) => el('option', {value: d.deviceId, textContent: d.label || `Устройство ${i + 1}`}))
+    )
+    $(id).value = list.some(d => d.deviceId === current) ? current : ''
+  }
+  fill('s-mic', 'audioinput', settings.mic)
+  fill('s-cam', 'videoinput', settings.cam)
+  fill('s-out', 'audiooutput', settings.out)
+  $('s-out-box').hidden = !('setSinkId' in AudioContext.prototype)
+}
+
+async function openSettings() {
+  await fillDevices()
+  for (const key of ['noise', 'echo', 'gain']) $(`s-${key}`).checked = settings[key]
+  $('s-turn').value = settings.turn?.urls.join(', ') ?? ''
+  $('s-user').value = settings.turn?.username ?? ''
+  $('s-pass').value = settings.turn?.credential ?? ''
+  $('s-relay').checked = settings.relayOnly
+  $('s-error').textContent = ''
+}
+
+async function saveSettings(event) {
+  let turn
+  try {
+    turn = parseTurn($('s-turn').value, $('s-user').value.trim(), $('s-pass').value)
+    if ($('s-relay').checked && !turn && !link.turn) throw new Error('Чтобы соединяться только через TURN, укажи его адрес')
+  } catch (error) {
+    event.preventDefault()
+    $('s-error').textContent = error.message
+    return
+  }
+  const before = {...settings}
+  save({
+    turn,
+    mic: $('s-mic').value, cam: $('s-cam').value, out: $('s-out').value,
+    noise: $('s-noise').checked, echo: $('s-echo').checked, gain: $('s-gain').checked,
+    relayOnly: $('s-relay').checked
+  })
+  if (!engine) return
+  if (engine.micStream && ['mic', 'noise', 'echo', 'gain'].some(k => before[k] !== settings[k])) await startMic()
+  if (before.out !== settings.out) await engine.setOutput(settings.out).catch(e => toast(mediaError(e, 'Вывод звука')))
+  if (before.cam !== settings.cam && me.cam) {
+    await toggleCam()
+    await toggleCam()
+  }
+}
+
+// ---------- Проверка связи: окно ----------
+
+let network = null
+
+const peerLines = peer => {
+  const {info} = peer
+  if (!info) return ['соединяемся']
+  return [
+    `${info.relay ? 'через TURN' : 'напрямую'} (${info.protocol.toUpperCase()}), пинг ${info.ping ?? '?'} мс, потери ${info.loss.toFixed(1)}%`,
+    `приём ${info.down.toFixed(2)} Мбит/с, отправка ${info.up.toFixed(2)} Мбит/с`,
+    `${info.audioPackets ? 'звук приходит' : 'звук не приходит'}${info.video ? `, видео ${info.video}` : ''}`,
+    `нашлись через: ${[...peer.links.keys()].join(', ')}`
+  ]
+}
+
+function renderLinks() {
+  const peers = [...mesh?.peers.values() ?? []]
+  $('peers-report').replaceChildren(...(peers.length
+    ? peers.map(peer => el('div', {className: 'peer'}, el('b', {textContent: peer.state.name}), ...peerLines(peer).map(t => el('small', {textContent: t}))))
+    : [el('p', {textContent: mesh ? 'Пока никто не подключился.' : 'Соединение с другом покажем во время звонка. Главный ответ даёт только пробный звонок.'})]))
+}
+
+const networkRows = n => [
+  ['Посредники Nostr', `${n.nostr[0]} из ${n.nostr[1]}`],
+  ['Посредники MQTT', `${n.mqtt[0]} из ${n.mqtt[1]}`],
+  ['Прямой трафик (UDP)', n.udp ? 'проходит' : 'не проходит'],
+  ['NAT', !n.udp ? 'неизвестно' : n.strict ? 'строгий' : 'обычный'],
+  ['TURN', n.relay == null ? 'не настроен' : n.relay ? 'работает' : 'не отвечает']
+]
+
+function verdict(n) {
+  if (!n.nostr[0] && !n.mqtt[0]) return 'Посредники недоступны: друзья не найдут друг друга. Попробуй другую сеть.'
+  if (n.relay) return 'Всё готово. Если прямое соединение не пройдёт, звонок пойдёт через TURN.'
+  if (!n.udp) return 'Прямые соединения здесь заблокированы. Нужен TURN, лучше на порту 443.'
+  if (n.strict) return 'Прямое соединение получится не с каждым. С частью друзей понадобится TURN.'
+  return 'С этой стороны всё в порядке. Проверку должен пройти и друг.'
+}
+
+async function runCheck() {
+  $('check').disabled = true
+  $('verdict').textContent = 'Проверяем, до 10 секунд…'
+  try {
+    network = await checkNetwork(turnServer())
+    $('net-report').replaceChildren(...networkRows(network).flatMap(([k, v]) => [el('dt', {textContent: k}), el('dd', {textContent: v})]))
+    $('verdict').textContent = verdict(network)
+  } catch (error) {
+    $('verdict').textContent = `Проверка не удалась: ${error.message}`
+  } finally {
+    $('check').disabled = false
+  }
+}
+
+const reportText = () => [
+  `BroSpeak, проверка связи, ${new Date().toLocaleString('ru')}`,
+  navigator.userAgent,
+  ...(network ? [...networkRows(network).map(r => r.join(': ')), verdict(network)] : ['Проверка этого компьютера не запускалась']),
+  ...[...mesh?.peers.values() ?? []].flatMap(peer => [`${peer.state.name}:`, ...peerLines(peer).map(l => `  ${l}`)])
+].join('\n')
+
+// ---------- События ----------
+
+$('join').onsubmit = enter
+$('b-leave').onclick = leave
+$('b-mic').onclick = () => setMuted(!me.muted)
+$('b-deaf').onclick = () => setDeaf(!me.deaf)
+$('b-cam').onclick = async () => {
+  $('b-cam').disabled = true
+  await toggleCam()
+  $('b-cam').disabled = false
+}
+$('b-screen').onclick = () => {
+  if (me.screen) return stopScreen()
+  if (!navigator.mediaDevices.getDisplayMedia) return toast('Этот браузер не умеет показывать экран. Нужен компьютер.')
+  $('screen').showModal()
+}
+$('b-side').onclick = () => {
+  $('call').classList.toggle('no-side')
+  delete $('b-side').dataset.unread
+}
+$('invite').onclick = () => copy(inviteUrl(), 'Приглашение скопировано. Отправляй его только своим: по ссылке войдёт любой.')
+
+$('presets').replaceChildren(...Object.entries(SCREEN_PRESETS).map(([key, preset]) =>
+  el('label', {className: 'check'}, el('input', {type: 'radio', name: 'preset', value: key, checked: key === settings.preset}), preset.label)))
+$('screen').querySelector('form').onsubmit = event => {
+  if (event.submitter?.value !== 'ok') return
+  const preset = $('presets').querySelector(':checked')?.value ?? 'normal'
+  save({preset})
+  startScreen(preset)
+}
+
+$('chat').onsubmit = event => {
+  event.preventDefault()
+  const text = $('message').value.trim()
+  if (!text) return
+  mesh.chat(text)
+  message(`${me.name} (ты)`, text)
+  $('messages').scrollTop = $('messages').scrollHeight
+  $('message').value = ''
+}
+
+$('stop').onclick = () => engine.stopSounds()
+$('add-sound').onclick = () => $('sound-file').click()
+$('sound-file').onchange = async event => {
+  const files = [...event.target.files]
+  event.target.value = ''
+  await addFiles(files)
+}
+$('pads-box').ondragover = event => event.preventDefault()
+$('pads-box').ondrop = event => {
+  event.preventDefault()
+  addFiles([...event.dataTransfer.files])
+}
+$('pad-volume').value = settings.pad
+$('pad-volume').oninput = event => {
+  save({pad: Number(event.target.value)})
+  engine?.setPadVolume(settings.pad)
+}
+
+for (const button of document.querySelectorAll('[data-open]')) {
+  button.onclick = async () => {
+    const dialog = $(button.dataset.open)
+    if (dialog.open) return
+    if (dialog.id === 'settings') await openSettings()
+    if (dialog.id === 'link') renderLinks()
+    if (!dialog.open) dialog.showModal()
+    if (dialog.id === 'link' && !network) runCheck()
+  }
+}
+document.querySelector('[data-close]').onclick = () => $('link').close()
+$('s-save').onclick = saveSettings
+$('check').onclick = runCheck
+$('copy-report').onclick = () => copy(reportText(), 'Отчёт скопирован. IP-адресов в нём нет.')
+
+addEventListener('keydown', event => {
+  if (!mesh || event.repeat || event.ctrlKey || event.altKey || event.metaKey) return
+  if (document.querySelector('dialog[open]') || event.target.closest?.('input:not([type=range]), select, textarea')) return
+  if (event.code === 'KeyM') setMuted(!me.muted)
+  else if (event.code === 'KeyD') setDeaf(!me.deaf)
+  else if (/^Digit[1-9]$/.test(event.code)) {
+    const index = Number(event.code.at(-1)) - 1
+    if (sounds[index]) playSound(sounds[index], $('pads').children[index])
+  }
+})
+addEventListener('hashchange', async () => {
+  if (mesh && readLink().room !== link.room) await leave()
+  else if (!mesh) renderLobby()
+})
+document.addEventListener('visibilitychange', keepAwake)
+navigator.mediaDevices?.addEventListener?.('devicechange', () => $('settings').open && fillDevices())
+addEventListener('pagehide', () => { mesh?.leave() })
+addEventListener('beforeunload', event => { if (mesh?.peers.size) event.preventDefault() })
+
+renderLobby()
