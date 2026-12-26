@@ -1,6 +1,7 @@
 // Живой звонок между двумя браузерами через настоящих публичных посредников.
 // npm run build && npm test           обе сети сразу
 // NET=mqtt npm test                   только одна сеть
+// SITE=https://адрес/ npm test        опубликованная страница
 // TURN=turn:адрес,логин,пароль npm test   только через ретранслятор
 import {mkdir} from 'node:fs/promises'
 import {chromium} from 'playwright-core'
@@ -9,9 +10,9 @@ import {preview} from 'vite'
 const port = Number(process.env.PORT ?? 4179)
 const OUT = `test/out/${process.env.NET ?? 'all'}${process.env.TURN ? '-turn' : ''}`
 await mkdir(OUT, {recursive: true})
-const server = await preview({preview: {port, strictPort: true}})
+const server = process.env.SITE ? null : await preview({preview: {port, strictPort: true}})
 const query = `?debug${process.env.NET ? `&net=${process.env.NET}` : ''}`
-const base = `http://localhost:${port}/${query}`
+const base = `${process.env.SITE ?? `http://localhost:${port}/`}${query}`
 const launch = () => chromium.launch({
   channel: process.env.CHANNEL ?? 'chrome',
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--autoplay-policy=no-user-gesture-required', '--mute-audio']
@@ -161,7 +162,7 @@ try {
   failed++
 } finally {
   await Promise.all(browsers.map(b => b.close()))
-  server.httpServer.close()
+  server?.httpServer.close()
 }
 console.log(failed ? `Провалено: ${failed}` : 'Всё прошло')
 process.exit(failed ? 1 : 0)

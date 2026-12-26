@@ -1,6 +1,10 @@
+import '@fontsource/dela-gothic-one/cyrillic-400.css'
+import '@fontsource/dela-gothic-one/latin-400.css'
+import '@fontsource-variable/golos-text'
 import {AudioEngine} from './audio.js'
 import {SCREEN_PRESETS} from './config.js'
 import {checkNetwork, linkStats} from './diag.js'
+import {colorOf, drawFace, openMouth} from './face.js'
 import {Mesh} from './mesh.js'
 import {setTrackProfile} from './rtc.js'
 import {addSound, builtinSounds, removeSound, savedSounds} from './sounds.js'
@@ -93,9 +97,6 @@ const mediaError = (error, what) => ({
   NotReadableError: `${what}: устройство занято другой программой.`
 })[error?.name] ?? `${what}: не получилось включить (${error?.message ?? error}).`
 
-const COLORS = ['#f2b84b', '#8fd14f', '#6cc5d9', '#f08a6c', '#c5a3e6', '#e6dc6a']
-const colorOf = name => COLORS[[...name].reduce((sum, c) => sum + c.codePointAt(0), 0) % COLORS.length]
-
 // ---------- Плитки ----------
 
 const tiles = new Map() // ключ -> {root, video, ...}
@@ -165,8 +166,22 @@ function nameTile(tile, name) {
   tile.title.textContent = tile.kind === 'screen' ? `Экран: ${name}` : name
   if (tile.range) tile.range.ariaLabel = `Громкость: ${tile.title.textContent}`
   if (tile.kind === 'screen') return
-  tile.avatar.textContent = [...name][0]?.toUpperCase() ?? '?'
-  tile.avatar.style.background = colorOf(name)
+  drawFace(tile.avatar, name)
+  tile.root.style.setProperty('--person', colorOf(name))
+}
+
+function mood(tile, {muted, deaf}) {
+  tile.root.classList.toggle('muted', Boolean(muted))
+  tile.root.classList.toggle('deaf', Boolean(deaf))
+}
+
+// Название звука всплывает над тем, кто его включил.
+function shout(tile, name) {
+  if (!tile) return
+  tile.root.querySelector('.shout')?.remove()
+  const pop = el('div', {className: 'shout', textContent: name})
+  tile.root.append(pop)
+  setTimeout(() => pop.remove(), 2200)
 }
 
 function layout() {
@@ -222,6 +237,7 @@ function renderMe() {
   if (tile) {
     nameTile(tile, me.name)
     tile.title.textContent = `${me.name} (ты)`
+    mood(tile, me)
     tile.note.textContent = [me.muted && 'микрофон выключен', me.deaf && 'звук выключен'].filter(Boolean).join(', ')
   }
 }
@@ -324,9 +340,10 @@ function renderPeer(peer) {
   const tile = tiles.get(peer.id)
   if (!tile) return
   nameTile(tile, state.name)
+  mood(tile, state)
   showVideo(tile, state.cam ? peer.cam ?? null : null)
   const flags = [state.muted && 'микрофон выключен', state.deaf && 'не слышит звонок'].filter(Boolean).join(', ')
-  tile.note.textContent = flags || (peer.info ? `${peer.info.relay ? 'через TURN' : 'напрямую'}, ${peer.info.ping ?? '…'} мс` : 'соединяемся')
+  tile.note.textContent = flags || (peer.info ? `${peer.info.relay ? 'через TURN, ' : ''}${peer.info.ping ?? '…'} мс` : 'соединяемся')
 
   const key = `${peer.id}:screen`
   if (state.screen && peer.screen) {
@@ -386,7 +403,10 @@ function listen() {
       button.dataset.unread = Number(button.dataset.unread ?? 0) + 1
     }
   })
-  on('sound', ({peer, name}) => note(`${peer.state.name} включает «${name}»`))
+  on('sound', ({peer, name}) => {
+    note(`${peer.state.name} включает «${name}»`)
+    shout(tiles.get(peer.id), name)
+  })
   on('fail', ({turn}) => {
     if (mesh.peers.size) return
     toast(turn
@@ -397,13 +417,15 @@ function listen() {
 
 function meters() {
   const speaking = (key, tile, active) => {
-    if (active && engine.level(key) > 0.012) tile.loudAt = performance.now()
+    const level = active ? engine.level(key) : 0
+    openMouth(tile.avatar, level)
+    if (level > 0.012) tile.loudAt = performance.now()
     tile.root.classList.toggle('speaking', performance.now() - (tile.loudAt ?? -1e4) < 350)
   }
   if (tiles.has('me')) speaking('me', tiles.get('me'), !me.muted)
   for (const peer of mesh.peers.values()) {
     const tile = tiles.get(peer.id)
-    if (tile) speaking(`${peer.id}:mic`, tile, true)
+    if (tile) speaking(`${peer.id}:mic`, tile, !peer.state.muted)
   }
 }
 
@@ -466,7 +488,7 @@ async function enter(event) {
     sounds = builtinSounds(engine.ctx)
     renderPads()
     loadSaved()
-    timers = [setInterval(meters, 100), setInterval(measure, 2000)]
+    timers = [setInterval(meters, 70), setInterval(measure, 2000)]
     keepAwake()
   } catch (error) {
     console.error(error)
@@ -512,9 +534,16 @@ async function leave() {
   await Promise.allSettled([oldMesh?.leave(), oldEngine?.close()])
 }
 
+function renderMyFace() {
+  const name = $('name').value.trim() || 'бро'
+  drawFace($('my-face'), name)
+  $('lobby').style.setProperty('--person', colorOf(name))
+}
+
 function renderLobby() {
   link = readLink()
   $('name').value ||= settings.name
+  renderMyFace()
   $('enter').textContent = link.room ? 'Войти в звонок' : 'Создать звонок'
   $('lobby-text').textContent = link.room
     ? 'Тебя ждут в комнате. Войди, и браузер попросит доступ к микрофону.'
@@ -533,8 +562,9 @@ function push(node) {
 
 const note = text => push(el('p', {className: 'note', textContent: text}))
 
-function message(name, text) {
-  const node = el('p', {}, el('b', {textContent: name}))
+function message(name, text, self = false) {
+  const node = el('p', {className: self ? 'said self' : 'said'}, el('b', {textContent: self ? 'Ты' : name}))
+  node.style.setProperty('--person', colorOf(name))
   for (const part of text.split(/(https?:\/\/[^\s<>"]+)/)) {
     node.append(/^https?:\/\//.test(part) ? el('a', {href: part, textContent: part, target: '_blank', rel: 'noopener noreferrer'}) : part)
   }
@@ -551,6 +581,7 @@ function playSound(sound, pad) {
     if (--pad.plays === 0) pad.classList.remove('playing')
   })
   mesh.sound(sound.name)
+  shout(tiles.get('me'), sound.name)
 }
 
 function renderPads() {
@@ -702,6 +733,21 @@ const reportText = () => [
 // ---------- События ----------
 
 $('join').onsubmit = enter
+$('name').oninput = event => {
+  renderMyFace()
+  // Лицо на входе проговаривает набираемые буквы.
+  const face = $('my-face')
+  openMouth(face, event.data ? 0.04 + Math.random() * 0.1 : 0)
+  clearTimeout(face.timer)
+  face.timer = setTimeout(() => openMouth(face, 0), 140)
+}
+$('lobby').onpointermove = event => {
+  const box = $('my-face').getBoundingClientRect()
+  const dx = event.clientX - box.x - box.width / 2
+  const dy = event.clientY - box.y - box.height / 2
+  const far = Math.max(1, Math.hypot(dx, dy) / 7)
+  $('my-face').style.setProperty('--look', `${(dx / far).toFixed(1)}px, ${(dy / far).toFixed(1)}px`)
+}
 $('b-leave').onclick = leave
 $('b-mic').onclick = () => setMuted(!me.muted)
 $('b-deaf').onclick = () => setDeaf(!me.deaf)
@@ -735,7 +781,7 @@ $('chat').onsubmit = event => {
   const text = $('message').value.trim()
   if (!text) return
   mesh.chat(text)
-  message(`${me.name} (ты)`, text)
+  message(me.name, text, true)
   $('messages').scrollTop = $('messages').scrollHeight
   $('message').value = ''
 }
