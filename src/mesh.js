@@ -1,6 +1,7 @@
 import {joinRoom as joinNostr} from '@trystero-p2p/nostr'
 import {joinRoom as joinMqtt} from '@trystero-p2p/mqtt'
 import {APP_ID, MQTT_URLS, NOSTR_URLS, STUN_URLS} from './config.js'
+import {cleanStroke} from './marker.js'
 import {TunedPeerConnection, applyProfile} from './rtc.js'
 
 const NETWORKS = [
@@ -16,6 +17,7 @@ const cleanState = raw => ({
   deaf: Boolean(raw?.deaf),
   cam: Boolean(raw?.cam),
   screen: Boolean(raw?.screen),
+  marker: ['on', 'full'].includes(raw?.marker) ? raw.marker : '',
   watching: raw?.watching !== false
 })
 
@@ -24,7 +26,7 @@ const cleanState = raw => ({
  * С одним другом может установиться два соединения (по одному на сеть): отправляем
  * через одно, второе лежит в запасе и подхватывает потоки, если первое оборвалось.
  *
- * События: join, leave, state, stream, chat, sound, fail.
+ * События: join, leave, state, stream, chat, sound, draw, fail.
  */
 export class Mesh extends EventTarget {
   id = crypto.randomUUID()
@@ -71,7 +73,8 @@ export class Mesh extends EventTarget {
     const hello = room.makeAction('hello')
     const chat = room.makeAction('chat')
     const sound = room.makeAction('sound')
-    this.#actions.set(net, {hello, chat, sound})
+    const draw = room.makeAction('draw')
+    this.#actions.set(net, {hello, chat, sound, draw})
     const owner = peerId => this.peers.get(this.#owners.get(`${net}:${peerId}`))
 
     hello.onMessage((data, {peerId}) => {
@@ -82,6 +85,11 @@ export class Mesh extends EventTarget {
       const peer = owner(peerId)
       const body = text(data, 4000)
       if (peer && body) this.#emit('chat', {peer, text: body})
+    })
+    draw.onMessage((data, {peerId}) => {
+      const peer = owner(peerId)
+      const stroke = cleanStroke(data)
+      if (peer && stroke) this.#emit('draw', {peer, ...stroke})
     })
     sound.onMessage((data, {peerId}) => {
       const peer = owner(peerId)
@@ -205,6 +213,11 @@ export class Mesh extends EventTarget {
 
   chat(body) {
     this.#broadcast('chat', body)
+  }
+
+  /** to: чей экран, id: номер линии, p: новые точки в долях кадра */
+  draw(to, id, p) {
+    this.#broadcast('draw', {to, id, p})
   }
 
   sound(name) {

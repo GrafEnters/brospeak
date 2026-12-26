@@ -100,6 +100,13 @@ header strong { font: 400 1.35rem/1 var(--display); letter-spacing: -.02em; }
 .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .tile.screen video, .tile.focus video { object-fit: contain; background: #000; }
 .tile.self.cam video { transform: scaleX(-1); }
+.strokes { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.strokes.drawing { pointer-events: auto; cursor: crosshair; touch-action: none; }
+.controls .pen { display: flex; align-items: center; gap: .3rem; padding: .25rem .7rem .25rem .4rem; border-radius: 99px; background: var(--grape-hi); color: var(--milk); font-size: .85rem; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+.controls .pen[aria-pressed=true] { background: var(--lemon); color: var(--ink); }
+.controls .pen svg { width: 1.2rem; height: 1.2rem; }
+#stage.focused .tile:not(.focus):not(.self) .pen { display: none; }
+.tile.screen:has(.drawing) .controls, .tile.screen.self .controls { opacity: 1 !important; }
 .avatar { position: absolute; inset: 6% 6% 3.4rem; }
 .tile.screen .avatar { display: grid; place-items: center; font: 400 1.3rem var(--display); text-align: center; }
 .tile.has-video .avatar { display: none; }
@@ -180,7 +187,7 @@ details > * + * { margin-top: .8rem; }
 summary { width: max-content; padding: .3rem 0; border-radius: 6px; color: var(--quiet); font-weight: 600; cursor: pointer; }
 dialog h2 { font-size: 1.5rem; }
 dialog::backdrop { background: #1d0c4ab8; }
-dialog form, #link[open], #presets, #peers-report { display: grid; gap: .85rem; }
+dialog form, #link[open], #marker[open], #presets, #peers-report { display: grid; gap: .85rem; }
 #net-report { display: grid; grid-template-columns: 1fr auto; gap: .35rem 1rem; }
 #net-report dd { text-align: right; font-weight: 700; }
 .peer { padding: .8rem 1rem; border-radius: 16px; background: var(--haze); }
@@ -209,3 +216,9 @@ dialog form, #link[open], #presets, #peers-report { display: grid; gap: .85rem; 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+#marker p { margin: 0; }
+#m-status { padding: .7rem 1rem; border-radius: 16px; background: var(--haze); font-weight: 600; }
+#m-status[data-status=on] { background: #5fe0a6; }
+#m-status[data-status=missing] { background: var(--lemon); }
+a.button { padding: .65rem 1.1rem; border-radius: 99px; background: var(--haze); color: var(--ink); font-weight: 600; text-decoration: none; }

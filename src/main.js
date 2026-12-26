@@ -6,6 +6,7 @@ import {SCREEN_PRESETS} from './config.js'
 import {checkNetwork, linkStats} from './diag.js'
 import {colorOf, drawFace, openMouth} from './face.js'
 import {burst, icon} from './icons.js'
+import {Ink, MarkerApp} from './marker.js'
 import {setTrackProfile} from './rtc.js'
 import {addSound, builtinSounds, removeSound, savedSounds} from './sounds.js'
 
@@ -138,7 +139,15 @@ function makeTile(key, {kind, self}) {
   full.hidden = true
   controls.append(full)
   controls.onclick = event => event.stopPropagation()
-  root.append(video, avatar, el('div', {className: 'who'}, title, note), controls)
+  if (kind === 'screen') {
+    const pen = el('button', {className: 'pen', ariaLabel: self ? 'Рисунки друзей поверх игры' : 'Рисовать поверх стрима'})
+    pen.innerHTML = `<svg><use href="#i-pen"/></svg><span>${self ? 'Рисунки поверх игры' : 'Рисовать'}</span>`
+    tile.pen = pen
+    controls.prepend(pen)
+  }
+  root.append(video, avatar)
+  if (kind === 'screen' && !self) tile.ink = new Ink(root, video)
+  root.append(el('div', {className: 'who'}, title, note), controls)
   root.onclick = () => {
     pinned = pinned === key ? null : key
     layout()
@@ -280,6 +289,7 @@ function stopScreen() {
   stream.getTracks().forEach(t => t.stop())
   dropTile('me:screen')
   update({screen: false})
+  warned = false
 }
 
 async function startScreen(presetName) {
@@ -315,7 +325,88 @@ async function startScreen(presetName) {
   nameTile(tile, me.name)
   tile.avatar.textContent = 'Друзья видят твой экран'
   tile.note.textContent = audio ? 'со звуком' : 'без звука'
+  tile.pen.onclick = () => openMarker()
   update({screen: true})
+  marker.target(video)
+}
+
+// ---------- Маркер ----------
+
+const marker = new MarkerApp()
+let warned = false // уже сказали, что друг рисует, а программа не запущена
+
+const MARKER_TEXT = {
+  off: 'Сейчас не запущена.',
+  starting: 'Запускаем… Если браузер спросит, разреши открыть BroSpeak Marker.',
+  on: 'Работает. Друзья могут рисовать поверх твоего экрана.',
+  missing: 'Не отвечает. Если программы ещё нет, скачай её и открой, потом нажми «Запустить» снова.'
+}
+
+function renderMarker() {
+  const on = marker.status === 'on'
+  $('m-status').textContent = on && marker.full
+    ? 'Работает, но игра идёт в полном экране, и линии могут быть не видны. Помогает режим «окно без рамки».'
+    : MARKER_TEXT[marker.status]
+  $('m-status').dataset.status = marker.status
+  $('m-start').hidden = on
+  $('m-start').disabled = marker.status === 'starting'
+  $('m-stop').hidden = $('m-try').hidden = !on
+  $('m-get').hidden = on
+  $('m-screen-box').hidden = !on || marker.screens.length < 2
+  $('m-screen').replaceChildren(...marker.screens.map((s, i) => el('option', {value: i, textContent: `Монитор ${i + 1}, ${s.replace('*', '').replace('x', '×')}`, selected: s.endsWith('*')})))
+}
+
+function openMarker() {
+  if (!/Windows/.test(navigator.userAgent)) return toast('Рисунки поверх игры работают только на компьютере с Windows.')
+  renderMarker()
+  if (!$('marker').open) $('marker').showModal()
+}
+
+function tryMarker() {
+  const spiral = Array.from({length: 70}, (_, i) => [0.5 + 0.0012 * i * Math.cos(i / 5), 0.5 + 0.002 * i * Math.sin(i / 5)]).flat()
+  marker.line(`try-${Date.now()}`, '#ffd83d', spiral.map(v => v.toFixed(4)))
+}
+
+marker.addEventListener('change', () => {
+  renderMarker()
+  const state = marker.status !== 'on' ? '' : marker.full ? 'full' : 'on'
+  if (mesh && me.marker !== state) {
+    // Программа только что подключилась: ей надо знать, что именно мы показываем.
+    if (!me.marker) marker.target(mesh.streams.get('screen')?.getVideoTracks()[0])
+    update({marker: state})
+  }
+})
+$('m-start').onclick = () => marker.start()
+$('m-stop').onclick = () => marker.stop()
+$('m-try').onclick = tryMarker
+$('m-screen').onchange = event => { marker.screen(Number(event.target.value)); setTimeout(tryMarker, 100) }
+$('m-close').onclick = () => $('marker').close()
+
+function togglePen(tile, peer) {
+  const on = tile.pen.ariaPressed !== 'true'
+  tile.pen.ariaPressed = String(on)
+  const color = colorOf(me.name)
+  tile.ink.enable(on, (id, points) => {
+    tile.ink.add(`me:${id}`, color, points)
+    mesh?.draw(peer.id, id, points)
+  })
+  if (!on) return
+  const {name, marker: state} = peer.state
+  toast(state === 'full' ? `Рисуй мышкой. ${name} играет в полном экране и может не видеть линии.`
+    : state ? `Рисуй мышкой: ${name} увидит линии поверх своего экрана.`
+      : `Рисуй мышкой. Поверх игры линии появятся, когда ${name} запустит программу: кнопка «Рисунки поверх игры» на своей плитке.`, 7000)
+}
+
+function onDraw({peer, to, id, p}) {
+  const color = colorOf(peer.state.name)
+  if (to !== mesh.id) return tiles.get(`${to}:screen`)?.ink.add(`${peer.id}:${id}`, color, p)
+  // Вкладку браузера на экране не найти: рисуем только поверх монитора или окна.
+  if (!me.screen || mesh.streams.get('screen')?.getVideoTracks()[0]?.getSettings().displaySurface === 'browser') return
+  if (marker.status === 'on') marker.line(`${peer.id}:${id}`, color, p)
+  else if (!warned) {
+    warned = true
+    toast(`${peer.state.name} рисует по твоему экрану. Чтобы видеть линии, нажми «Рисунки поверх игры» на своей плитке.`, 10_000)
+  }
 }
 
 // Громкость запоминается по имени друга: идентификаторы каждый раз новые.
@@ -346,6 +437,8 @@ function renderPeer(peer) {
     let screen = tiles.get(key)
     if (!screen) {
       screen = makeTile(key, {kind: 'screen'})
+      const tile = screen
+      tile.pen.onclick = () => togglePen(tile, peer)
       engine.attach(key, peer.screen, bindVolume(screen, peer, 'screen'))
       screen.volumeBox.hidden = !peer.screen.getAudioTracks().length
       nameTile(screen, state.name)
@@ -404,6 +497,7 @@ function listen() {
     const tile = tiles.get(peer.id)
     if (tile) burst(tile.root, name)
   })
+  on('draw', onDraw)
   on('fail', ({turn}) => {
     if (mesh.peers.size) return
     toast(turn
@@ -474,7 +568,7 @@ async function enter(event) {
     const {Mesh} = await network$
     const debug = new URLSearchParams(location.search)
     mesh = new Mesh({room: link.room, state: me, turn: turnServer(), relayOnly: settings.relayOnly, only: debug.get('net')})
-    if (debug.has('debug')) Object.assign(window, {brospeak: {mesh, engine}})
+    if (debug.has('debug')) Object.assign(window, {brospeak: {mesh, engine, marker}})
     listen()
     mesh.publish('mic', engine.out.stream)
 
@@ -525,6 +619,7 @@ async function leave() {
   timers = []
   for (const kind of ['cam', 'screen']) mesh?.streams.get(kind)?.getTracks().forEach(t => t.stop())
   const [oldMesh, oldEngine] = [mesh, engine]
+  marker.stop()
   mesh = engine = null
   sounds = []
   wakeLock?.release().catch(() => {})
@@ -816,6 +911,7 @@ $('pad-volume').oninput = event => {
 for (const button of document.querySelectorAll('[data-open]')) {
   button.onclick = async () => {
     const dialog = $(button.dataset.open)
+    if (dialog.id === 'marker') return openMarker()
     if (dialog.open) return
     if (dialog.id === 'settings') await openSettings()
     if (dialog.id === 'link') renderLinks()
@@ -852,7 +948,7 @@ document.addEventListener('visibilitychange', () => {
   else if (!me.watching) update({watching: true})
 })
 navigator.mediaDevices?.addEventListener?.('devicechange', () => $('settings').open && fillDevices())
-addEventListener('pagehide', () => { mesh?.leave() })
+addEventListener('pagehide', () => { marker.stop(); mesh?.leave() })
 addEventListener('beforeunload', event => { if (mesh?.peers.size) event.preventDefault() })
 
 renderLobby()

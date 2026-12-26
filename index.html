@@ -19,6 +19,7 @@
   <symbol id="i-panel" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
   <symbol id="i-gear" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></symbol>
   <symbol id="i-exit" viewBox="0 0 24 24"><path d="M3 14c5-5 13-5 18 0l-3 3-4-2v-3a9 9 0 0 0-4 0v3l-4 2z"/></symbol>
+  <symbol id="i-pen" viewBox="0 0 24 24"><path d="M4 20l1-5L16 4l4 4L9 19z"/></symbol>
   <symbol id="i-full" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
 </svg>
 
@@ -83,8 +84,25 @@
     <h2>Показать экран</h2>
     <div id="presets"></div>
     <p class="hint">Чтобы друзья слышали звук, включи его в окне выбора. Звук передают Chrome и Edge. Если друзья слышат себя, показывай вкладку или окно, а не весь экран.</p>
+    <button type="button" class="plain" data-open="marker">Рисунки друзей поверх игры</button>
     <div class="row"><button class="primary" value="ok">Выбрать экран</button><button class="plain" value="">Отмена</button></div>
   </form>
+</dialog>
+
+<dialog id="marker">
+  <h2>Рисунки поверх игры</h2>
+  <p>Друзья рисуют по твоему стриму, а линии появляются прямо на твоём экране и через пару секунд тают. Для этого нужна маленькая программа для Windows.</p>
+  <p id="m-status" role="status"></p>
+  <label id="m-screen-box">На каком мониторе <select id="m-screen"></select></label>
+  <div class="row">
+    <button class="primary" id="m-start">Запустить</button>
+    <button class="primary" id="m-stop">Остановить</button>
+    <button class="plain" id="m-try">Показать пробную линию</button>
+    <a class="button plain" id="m-get" href="BroSpeakMarker.exe" download>Скачать программу</a>
+  </div>
+  <p class="hint">Ставится один раз. У программы нет платной подписи, поэтому Windows может предупредить, что не знает её. Когда браузер спросит, разреши открыть BroSpeak Marker и доступ к программам на этом компьютере.</p>
+  <p class="hint">Если в игре линий не видно, включи в её настройках «окно без рамки».</p>
+  <div class="row"><button class="plain" id="m-close">Закрыть</button></div>
 </dialog>
 
 <dialog id="settings">
