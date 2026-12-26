@@ -356,8 +356,11 @@ function renderMarker() {
   $('m-screen').replaceChildren(...marker.screens.map((s, i) => el('option', {value: i, textContent: `Монитор ${i + 1}, ${s.replace('*', '').replace('x', '×')}`, selected: s.endsWith('*')})))
 }
 
+const WINDOWS = /Windows/.test(navigator.userAgent)
+$('s-marker').hidden = !WINDOWS
+
 function openMarker() {
-  if (!/Windows/.test(navigator.userAgent)) return toast('Рисунки поверх игры работают только на компьютере с Windows.')
+  if (!WINDOWS) return toast('Рисунки поверх игры работают только на компьютере с Windows.')
   renderMarker()
   if (!$('marker').open) $('marker').showModal()
 }

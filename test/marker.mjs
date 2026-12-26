@@ -1,7 +1,7 @@
 // Рисование поверх стрима и программа-маркер (только Windows): npm run build && npm run test:marker
 // SITE=https://адрес/ проверяет опубликованную страницу. Скриншотов рабочего стола тест не делает.
 import {spawn} from 'node:child_process'
-import {mkdir, writeFile} from 'node:fs/promises'
+import {mkdir, readFile, writeFile} from 'node:fs/promises'
 import {resolve} from 'node:path'
 import {chromium} from 'playwright-core'
 import {preview} from 'vite'
@@ -30,6 +30,8 @@ const open = async (browser, name, url) => {
   for (const permission of ['local-network-access', 'loopback-network']) await context.grantPermissions(['microphone', permission]).catch(() => {})
   const page = await context.newPage()
   page.on('pageerror', e => { console.log(`[${name}]`, e.message); failed++ })
+  // Если программа установлена, Chrome спросит, открыть ли её, и до ответа не пустит клики на страницу. Ссылку только запоминаем.
+  await page.addInitScript(() => { const d = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'src'); Object.defineProperty(HTMLIFrameElement.prototype, 'src', {...d, set(v) { if (v.startsWith('brospeak-marker:')) this.dataset.link = v; else d.set.call(this, v) }}) })
   await page.goto(url)
   await page.fill('#name', name)
   await page.click('#enter')
@@ -44,6 +46,14 @@ try {
   const hash = new URL(await a.evaluate(() => window.copied)).hash
   const b = await open(browsers[1], 'Боря', base + hash)
   check('нашли друг друга', (await Promise.all([a, b].map(p => until(p, () => globalThis.brospeak?.mesh.peers.size === 1, null, 45_000)))).every(Boolean))
+  await a.click('button[data-open="settings"]:visible')
+  const [file] = await Promise.all([a.waitForEvent('download'), a.click('#s-marker a')])
+  check('программа скачивается из настроек', (await readFile(await file.path())).equals(await readFile(exe)), file.suggestedFilename())
+  await a.screenshot({path: `${OUT}/settings.png`})
+  await a.setViewportSize({width: 375, height: 740})
+  await a.screenshot({path: `${OUT}/settings-phone.png`})
+  await a.setViewportSize({width: 1280, height: 800})
+  await a.click('#settings button[value=""]')
   await a.click('#b-screen')
   await a.click('#screen .primary')
   check('стрим виден', await until(b, () => document.querySelector('.tile.screen video')?.videoWidth > 0, null, 20_000))
@@ -71,7 +81,7 @@ try {
   await a.click('.tile.screen.self .pen')
   await a.screenshot({path: `${OUT}/dialog.png`})
   await a.click('#m-start')
-  const url = await a.evaluate(() => document.querySelector('iframe[src^="brospeak-marker:"]').src)
+  const url = await a.evaluate(() => { const f = document.querySelector('iframe[data-link]'); return f.dataset.link })
   app = spawn(exe, [url], {stdio: 'ignore'})
   let exited = false
   app.on('exit', () => { exited = true })
@@ -92,7 +102,8 @@ try {
   check('растаяла, окно исчезло', (await find()).length === 0)
   await a.click('#m-stop')
   await a.waitForTimeout(1200)
-  check('«Остановить» закрывает программу', exited && await a.evaluate(() => document.querySelector('#m-status').dataset.status) === 'off')
+  const status = await a.evaluate(() => document.querySelector('#m-status').dataset.status)
+  check('«Остановить» закрывает программу', exited && status === 'off', `программа ${exited ? 'закрыта' : 'работает'}, на сайте ${status}`)
   probe.kill()
   check('другу видно, что выключена', await until(b, () => [...brospeak.mesh.peers.values()][0].state.marker === ''))
 } catch (error) {
