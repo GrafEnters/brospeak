@@ -184,6 +184,11 @@ export class Mesh extends EventTarget {
     }
   }
 
+  /** Запас от потерь у голоса. Работает и в свёрнутой вкладке: во время игры он как раз и нужен. */
+  adapt() {
+    for (const peer of this.peers.values()) this.connection(peer)?.adapt?.().catch(() => {})
+  }
+
   publish(kind, stream) {
     this.unpublish(kind)
     this.streams.set(kind, stream)

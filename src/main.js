@@ -272,7 +272,7 @@ async function toggleCam() {
     })
     if (!mesh) return stream.getTracks().forEach(t => t.stop())
     const [track] = stream.getVideoTracks()
-    setTrackProfile(track, {maxBitrate: 1_200_000})
+    setTrackProfile(track, {maxBitrate: 1_200_000, priority: 'low'})
     track.onended = () => mesh?.streams.get('cam') === stream && toggleCam()
     mesh.publish('cam', stream)
     showVideo(tiles.get('me'), stream)
@@ -315,10 +315,11 @@ async function startScreen(presetName) {
   video.contentHint = preset.hint
   setTrackProfile(video, {
     maxBitrate: preset.bitrate,
+    priority: 'low', // при нехватке канала первым уступает стрим, а не голос
     codec: preset.hint === 'motion' ? 'video/h264' : null, // H.264 чаще всего кодирует видеокарта
     degradation: preset.hint === 'motion' ? 'maintain-framerate' : 'maintain-resolution'
   })
-  if (audio) setTrackProfile(audio, {maxBitrate: 192_000})
+  if (audio) setTrackProfile(audio, {maxBitrate: 192_000, priority: 'medium'})
   video.onended = stopScreen
   mesh.publish('screen', stream)
   const tile = makeTile('me:screen', {kind: 'screen', self: true})
@@ -561,6 +562,8 @@ async function enter(event) {
       history.replaceState(null, '', `#${link.room}`)
     }
     engine = new AudioEngine()
+    engine.onquality = () => mesh?.retune()
+    await engine.load()
     await engine.ctx.resume()
     if (settings.out) await engine.setOutput(settings.out).catch(() => {})
     engine.setPadVolume(settings.pad)
@@ -584,7 +587,7 @@ async function enter(event) {
     note('Отправь друзьям приглашение. Кто откроет ссылку, сразу попадёт сюда.')
     renderPads()
     loadSounds()
-    timers = [setInterval(meters, 60), setInterval(measure, 3000)]
+    timers = [setInterval(meters, 60), setInterval(measure, 3000), setInterval(() => mesh?.adapt(), 2000)]
     keepAwake()
   } catch (error) {
     console.error(error)
@@ -743,7 +746,8 @@ async function fillDevices() {
 
 async function openSettings() {
   await fillDevices()
-  for (const key of ['noise', 'echo', 'gain']) $(`s-${key}`).checked = settings[key]
+  for (const key of ['echo', 'gain']) $(`s-${key}`).checked = settings[key]
+  $('s-noise').value = settings.noise === 'ai' ? 'ai' : settings.noise ? 'browser' : 'off'
   $('s-turn').value = settings.turn?.urls.join(', ') ?? ''
   $('s-user').value = settings.turn?.username ?? ''
   $('s-pass').value = settings.turn?.credential ?? ''
@@ -767,11 +771,11 @@ async function saveSettings(event) {
   save({
     turn,
     mic: $('s-mic').value, cam: $('s-cam').value, out: $('s-out').value,
-    noise: $('s-noise').checked, echo: $('s-echo').checked, gain: $('s-gain').checked,
+    noise: {ai: 'ai', browser: true, off: false}[$('s-noise').value], echo: $('s-echo').checked, gain: $('s-gain').checked,
     relayOnly: $('s-relay').checked
   })
   if (!engine) return
-  if (engine.micStream && ['mic', 'noise', 'echo', 'gain'].some(k => before[k] !== settings[k])) await startMic()
+  if (engine.micStream && ['mic', 'noise', 'echo', 'gain'].some(k => before[k] !== settings[k]) && !await startMic()) setMuted(true)
   if (before.out !== settings.out) await engine.setOutput(settings.out).catch(e => toast(mediaError(e, 'Вывод звука')))
   if (before.cam !== settings.cam && me.cam) {
     await toggleCam()

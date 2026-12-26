@@ -2,8 +2,10 @@
 // npm run build && npm test           обе сети сразу
 // NET=mqtt npm test                   только одна сеть
 // SITE=https://адрес/ npm test        опубликованная страница
+// VOICE=речь.wav npm test             вместо писка в микрофоне запись речи
 // TURN=turn:адрес,логин,пароль npm test   только через ретранслятор
 import {mkdir} from 'node:fs/promises'
+import {resolve} from 'node:path'
 import {chromium} from 'playwright-core'
 import {preview} from 'vite'
 
@@ -15,7 +17,7 @@ const query = `?debug${process.env.NET ? `&net=${process.env.NET}` : ''}`
 const base = `${process.env.SITE ?? `http://localhost:${port}/`}${query}`
 const launch = () => chromium.launch({
   channel: process.env.CHANNEL ?? 'chrome',
-  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--autoplay-policy=no-user-gesture-required', '--mute-audio']
+  args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--auto-select-desktop-capture-source=Entire screen', '--autoplay-policy=no-user-gesture-required', '--mute-audio', ...(process.env.VOICE ? [`--use-file-for-fake-audio-capture=${resolve(process.env.VOICE)}`] : [])]
 })
 const browsers = [await launch(), await launch()]
 let failed = 0
@@ -111,7 +113,7 @@ try {
     }).concat(pc.getSenders().filter(s => s.track).map(s => `${s.track.kind} maxBitrate=${s.getParameters().encodings[0]?.maxBitrate}`))
   })
   console.log('     ' + codecs.join('\n     '))
-  check('звук в стерео', codecs.some(c => c.includes('stereo=1')))
+  check('звук игры в стерео, голос экономный', codecs.some(c => /stereo=1.*usedtx=0/.test(c)) && codecs.some(c => /stereo=0.*usedtx=1/.test(c)) && codecs.includes('audio maxBitrate=40000'))
 
   const range = b.locator('.tile:not(.self):not(.screen) input[type=range]')
   await range.evaluate(r => { r.value = 1.5; r.oninput() })
@@ -134,6 +136,16 @@ try {
   check('свернул вкладку, видео не шлётся', await until(a, `!(${active})()`, null, 9000))
   await b.evaluate(hide, false)
   check('развернул, видео снова идёт', await until(a, active, null, 5000))
+
+  await b.click('button[data-open=settings]:visible')
+  await b.selectOption('#s-noise', 'ai')
+  await b.screenshot({path: `${OUT}/settings.png`})
+  await b.click('#s-save')
+  check('нейросеть включается', await until(b, () => performance.getEntriesByType('resource').some(e => /rnnoise.*wasm/.test(e.name)) && brospeak.engine.micStream?.getAudioTracks()[0].getSettings().noiseSuppression === false, null, 9000))
+  // Писк фальшивого микрофона она вырезает как шум, поэтому речь проверяем только с записью: VOICE=речь.wav
+  const heard = () => { const {mesh, engine} = brospeak; return engine.level(`${[...mesh.peers.keys()][0]}:mic`) > 0.01 }
+  if (process.env.VOICE) check('речь через нейросеть проходит', await until(a, heard))
+  check('связь чистая, запас снят', await until(a, () => { const {mesh} = brospeak; return mesh.connection([...mesh.peers.values()][0]).spare.depth === 0 }))
 
   await a.click('#b-screen')
   check('экран убирается', await until(b, () => !document.querySelector('.tile.screen')))
