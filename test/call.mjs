@@ -137,6 +137,40 @@ try {
   await b.evaluate(hide, false)
   check('развернул, видео снова идёт', await until(a, active, null, 5000))
 
+  // Видео: лучший кодек, размер под окно друга, запасной кодек при отказе видеокарты.
+  const screenOut = () => a.evaluate(async () => {
+    const {mesh} = brospeak
+    const sender = mesh.connection([...mesh.peers.values()][0]).getSenders().find(s => s.track === mesh.streams.get('screen').getVideoTracks()[0])
+    const report = await sender.getStats()
+    const out = [...report.values()].find(s => s.type === 'outbound-rtp')
+    return {codec: report.get(out.codecId)?.mimeType, height: out.frameHeight, scale: sender.getParameters().encodings[0].scaleResolutionDownBy}
+  })
+  const best = await a.evaluate(async () => (await navigator.mediaCapabilities.encodingInfo({type: 'webrtc', video: {contentType: 'video/H265;level-id=156;profile-id=1;tier-flag=0;tx-mode=SRST', width: 1920, height: 1080, framerate: 60, bitrate: 6e6}})).powerEfficient ? 'video/H265' : 'video/H264')
+  const big = await screenOut()
+  check('видео идёт лучшим кодеком', big.codec === best, `${big.codec} ${big.height}p`)
+  await b.setViewportSize({width: 900, height: 420})
+  await b.waitForTimeout(3500)
+  const small = await screenOut()
+  check('маленькое окно у друга, маленький кадр', small.height < big.height && small.scale > big.scale, `${big.height}p -> ${small.height}p`)
+  const shown = await b.evaluate(() => { const v = document.querySelector('.tile.screen video'); return [Math.min(v.clientHeight, v.clientWidth * v.videoHeight / v.videoWidth), v.videoHeight] })
+  check('но не мельче окна', shown[1] >= shown[0] * 0.95, shown.map(Math.round).join(' и '))
+  await b.setViewportSize({width: 1280, height: 800})
+  await a.evaluate(() => {
+    const {mesh} = brospeak
+    const sender = mesh.connection([...mesh.peers.values()][0]).getSenders().find(s => s.track === mesh.streams.get('screen').getVideoTracks()[0])
+    let frames = 0
+    window.realStats = sender.getStats.bind(sender)
+    sender.getStats = async () => new Map([[1, {type: 'media-source', frames: frames += 60}], [2, {type: 'outbound-rtp', framesEncoded: 5}]])
+    setTimeout(() => { delete sender.getStats }, 5600)
+  })
+  await a.waitForTimeout(8000)
+  const spare = await screenOut()
+  check('кодировщик замер, взяли запасной', spare.codec !== big.codec || best === 'video/H264', `${big.codec} -> ${spare.codec}`)
+  const time = () => document.querySelector('.tile.screen video').getVideoPlaybackQuality().totalVideoFrames
+  const before = await b.evaluate(time)
+  await b.waitForTimeout(1500)
+  check('и картинка идёт', await b.evaluate(time) > before)
+
   await b.click('button[data-open=settings]:visible')
   await b.selectOption('#s-noise', 'ai')
   await b.screenshot({path: `${OUT}/settings.png`})

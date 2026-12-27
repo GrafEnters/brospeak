@@ -18,7 +18,8 @@ const cleanState = raw => ({
   cam: Boolean(raw?.cam),
   screen: Boolean(raw?.screen),
   marker: ['on', 'full'].includes(raw?.marker) ? raw.marker : '',
-  watching: raw?.watching !== false
+  watching: raw?.watching !== false,
+  views: raw?.views && typeof raw.views === 'object' ? raw.views : {}
 })
 
 /**
@@ -126,9 +127,10 @@ export class Mesh extends EventTarget {
     }
     this.#owners.set(key, id)
     peer.links.set(net, peerId)
-    const watchingChanged = peer.state.watching !== state.watching
+    const wish = s => JSON.stringify([s.watching, s.views[this.id]])
+    const changed = wish(peer.state) !== wish(state)
     peer.state = state
-    if (watchingChanged) this.retune(peer)
+    if (changed) this.retune(peer)
     this.#emit(isNew ? 'join' : 'state', {peer})
     if (!peer.active) this.#activate(peer, net)
     for (const [kind, stream] of Object.entries(this.#early.get(key) ?? {})) {
@@ -180,7 +182,14 @@ export class Mesh extends EventTarget {
 
   retune(peer) {
     for (const p of peer ? [peer] : this.peers.values()) {
-      this.connection(p)?.getSenders().forEach(sender => applyProfile(sender, !p.state.watching))
+      // Друг сообщает, какой высоты наши картинки у него на экране: больше слать незачем.
+      const view = p.state.views[this.id]
+      const shown = kind => (Number.isFinite(view?.[kind]) ? Math.min(4320, Math.max(1, view[kind])) : 0)
+      const screen = this.streams.get('screen')?.getVideoTracks()[0]
+      this.connection(p)?.getSenders().forEach(sender => applyProfile(sender, {
+        paused: !p.state.watching,
+        height: shown(sender.track && sender.track === screen ? 'screen' : 'cam')
+      }))
     }
   }
 

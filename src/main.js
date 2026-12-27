@@ -7,6 +7,7 @@ import {checkNetwork, linkStats} from './diag.js'
 import {colorOf, drawFace, openMouth} from './face.js'
 import {burst, icon} from './icons.js'
 import {Ink, MarkerApp} from './marker.js'
+import {codecOrder} from './codecs.js'
 import {setTrackProfile} from './rtc.js'
 import {addSound, builtinSounds, removeSound, savedSounds} from './sounds.js'
 
@@ -146,6 +147,10 @@ function makeTile(key, {kind, self}) {
     controls.prepend(pen)
   }
   root.append(video, avatar)
+  if (!self) {
+    sizes.observe(video)
+    video.onresize = shareViews
+  }
   if (kind === 'screen' && !self) tile.ink = new Ink(root, video)
   root.append(el('div', {className: 'who'}, title, note), controls)
   root.onclick = () => {
@@ -161,6 +166,7 @@ function makeTile(key, {kind, self}) {
 function dropTile(key) {
   const tile = tiles.get(key)
   if (!tile) return
+  sizes.unobserve(tile.video)
   tile.video.srcObject = null
   tile.root.remove()
   tiles.delete(key)
@@ -194,6 +200,27 @@ function layout() {
   const focus = tiles.has(pinned) ? pinned : screen
   $('stage').classList.toggle('focused', Boolean(focus) && tiles.size > 1)
   for (const [key, tile] of tiles) tile.root.classList.toggle('focus', key === focus)
+}
+
+/** Рассказываем друзьям, какого размера их картинки у нас, чтобы они не слали лишнего. */
+let viewTimer
+const sizes = new ResizeObserver(() => {
+  clearTimeout(viewTimer)
+  viewTimer = setTimeout(shareViews, 400)
+})
+
+function shareViews() {
+  if (!mesh || document.hidden) return
+  const views = {}
+  for (const [key, {kind, self, video}] of tiles) {
+    if (self || video.hidden) continue
+    const {clientWidth: w, clientHeight: h, videoWidth, videoHeight} = video
+    const ratio = videoWidth ? videoHeight / videoWidth : 9 / 16
+    const fit = getComputedStyle(video).objectFit === 'cover' ? Math.max : Math.min
+    const [id] = key.split(':')
+    views[id] = {...views[id], [kind]: Math.ceil(fit(h, w * ratio) * devicePixelRatio)}
+  }
+  if (JSON.stringify(views) !== JSON.stringify(me.views ?? {})) update({views})
 }
 
 // ---------- Звонок ----------
@@ -270,9 +297,10 @@ async function toggleCam() {
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {...(settings.cam ? {deviceId: {ideal: settings.cam}} : {}), width: {ideal: 1280}, height: {ideal: 720}, frameRate: {ideal: 30}}
     })
-    if (!mesh) return stream.getTracks().forEach(t => t.stop())
     const [track] = stream.getVideoTracks()
-    setTrackProfile(track, {maxBitrate: 1_200_000, priority: 'low'})
+    const codecs = await codecOrder('motion')
+    if (!mesh) return stream.getTracks().forEach(t => t.stop())
+    setTrackProfile(track, {maxBitrate: 1_000_000, priority: 'low', codecs})
     track.onended = () => mesh?.streams.get('cam') === stream && toggleCam()
     mesh.publish('cam', stream)
     showVideo(tiles.get('me'), stream)
@@ -308,6 +336,7 @@ async function startScreen(presetName) {
     if (error.name !== 'NotAllowedError') toast(mediaError(error, 'Экран'))
     return
   }
+  const codecs = await codecOrder(preset.hint)
   if (!mesh) return stream.getTracks().forEach(t => t.stop())
   stopScreen()
   const [video] = stream.getVideoTracks()
@@ -316,7 +345,7 @@ async function startScreen(presetName) {
   setTrackProfile(video, {
     maxBitrate: preset.bitrate,
     priority: 'low', // при нехватке канала первым уступает стрим, а не голос
-    codec: preset.hint === 'motion' ? 'video/h264' : null, // H.264 чаще всего кодирует видеокарта
+    codecs,
     degradation: preset.hint === 'motion' ? 'maintain-framerate' : 'maintain-resolution'
   })
   if (audio) setTrackProfile(audio, {maxBitrate: 192_000, priority: 'medium'})
@@ -587,7 +616,7 @@ async function enter(event) {
     note('Отправь друзьям приглашение. Кто откроет ссылку, сразу попадёт сюда.')
     renderPads()
     loadSounds()
-    timers = [setInterval(meters, 60), setInterval(measure, 3000), setInterval(() => mesh?.adapt(), 2000)]
+    timers = [setInterval(meters, 60), setInterval(measure, 3000), setInterval(() => mesh?.adapt(), 1000)]
     keepAwake()
   } catch (error) {
     console.error(error)
