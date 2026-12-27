@@ -64,6 +64,7 @@ npm run dev
 npm run build
 npm test
 npm run test:marker   # рисование и программа, только Windows
+npm run test:screens  # телефоны, лежачие и огромные экраны
 ```
 
 `npm test` проводит настоящий звонок между двумя окнами Chrome через публичных посредников, нужны установленный Chrome, интернет и свежая сборка.

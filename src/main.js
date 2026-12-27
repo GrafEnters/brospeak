@@ -134,7 +134,8 @@ function makeTile(key, {kind, self}) {
   full.onclick = event => {
     event.stopPropagation()
     if (document.fullscreenElement) document.exitFullscreen()
-    else root.requestFullscreen?.().catch(() => {})
+    else if (root.requestFullscreen) root.requestFullscreen().catch(() => {})
+    else video.webkitEnterFullscreen?.() // iPhone разворачивает только само видео
   }
   tile.full = full
   full.hidden = true
@@ -200,7 +201,23 @@ function layout() {
   const focus = tiles.has(pinned) ? pinned : screen
   $('stage').classList.toggle('focused', Boolean(focus) && tiles.size > 1)
   for (const [key, tile] of tiles) tile.root.classList.toggle('focus', key === focus)
+  fit()
 }
+
+/** Подбираем сетку, в которой лица крупнее всего и видны все сразу. */
+function fit() {
+  const stage = $('stage')
+  const {clientWidth: w, clientHeight: h} = stage
+  const count = tiles.size
+  if (!count || !w || !h) return
+  const size = cols => Math.min(w / cols, h / Math.ceil(count / cols) * 4 / 3)
+  let cols = 1
+  for (let c = 2; c <= count; c++) if (size(c) > size(cols)) cols = c
+  stage.style.setProperty('--cols', cols)
+  stage.style.setProperty('--rows', Math.ceil(count / cols))
+  stage.style.setProperty('--others', Math.max(1, count - 1))
+}
+new ResizeObserver(fit).observe($('stage'))
 
 /** Рассказываем друзьям, какого размера их картинки у нас, чтобы они не слали лишнего. */
 let viewTimer
@@ -501,6 +518,7 @@ function listen() {
     bindVolume(tile, peer, 'mic')
     renderPeer(peer)
     renderStatus()
+    $('invite').classList.add('calm')
     engine.chime(true)
     setTimeout(measure, 1000)
     note(`${peer.state.name} в звонке`)
@@ -609,7 +627,8 @@ async function enter(event) {
 
     $('lobby').hidden = true
     $('call').hidden = false
-    $('call').classList.toggle('no-side', matchMedia('(max-width: 860px)').matches)
+    $('call').classList.toggle('no-side', matchMedia('(max-width: 860px), (max-height: 500px)').matches)
+    $('invite').classList.remove('calm')
     makeTile('me', {kind: 'cam', self: true})
     renderMe()
     renderStatus()
@@ -890,6 +909,13 @@ $('lobby').onpointermove = event => {
   $('my-face').style.setProperty('--look', `${(dx / far).toFixed(1)}px, ${(dy / far).toFixed(1)}px`)
 }
 $('b-leave').onclick = leave
+// Логотип ведёт на чистую страницу. Кнопка «Назад» в браузере вернёт прежнюю комнату.
+$('home').onclick = () => {
+  history.pushState(null, '', location.pathname + location.search)
+  leave()
+}
+// Телефоны показывать экран не умеют: кнопка только занимала бы место.
+$('b-screen').hidden = !navigator.mediaDevices?.getDisplayMedia
 $('b-mic').onclick = () => setMuted(!me.muted)
 $('b-deaf').onclick = () => setDeaf(!me.deaf)
 $('b-cam').onclick = async () => {
@@ -906,7 +932,10 @@ $('b-side').onclick = () => {
   $('call').classList.toggle('no-side')
   delete $('b-side').dataset.unread
 }
-$('invite').onclick = () => copy(inviteUrl(), 'Приглашение скопировано. Отправляй его только своим: по ссылке войдёт любой.')
+$('invite').onclick = () => {
+  $('invite').classList.add('calm')
+  copy(inviteUrl(), 'Приглашение скопировано. Отправляй его только своим: по ссылке войдёт любой.')
+}
 
 $('presets').replaceChildren(...Object.entries(SCREEN_PRESETS).map(([key, preset]) =>
   el('label', {className: 'check'}, el('input', {type: 'radio', name: 'preset', value: key, checked: key === settings.preset}), preset.label)))

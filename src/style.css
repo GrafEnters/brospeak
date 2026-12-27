@@ -9,9 +9,14 @@
   --quiet: #655594;
   --person: var(--lemon);
   --display: 'Dela Gothic One', 'Arial Black', sans-serif;
-  font: 16px/1.4 'Golos Text Variable', 'Segoe UI', system-ui, sans-serif;
+  font: 100%/1.4 'Golos Text Variable', 'Segoe UI', system-ui, sans-serif;
   color: var(--ink);
   background: var(--grape);
+  /* На больших экранах без масштаба Windows всё было бы крошечным */
+  font-size: max(100%, min(.62vw, 1.25vh));
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior: none;
 }
 * { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #a48fd8 transparent; }
 [hidden] { display: none !important; }
@@ -21,7 +26,7 @@ h1, h2 { font-family: var(--display); font-weight: 400; }
 h2 { font-size: 1.15rem; line-height: 1.15; }
 h3 { font-size: 1rem; margin-top: .5rem; }
 button, input, select { font: inherit; color: inherit; }
-button { cursor: pointer; border: 0; border-radius: 99px; padding: .55rem .95rem; font-weight: 600; }
+button { touch-action: manipulation; cursor: pointer; border: 0; border-radius: 99px; padding: .55rem .95rem; font-weight: 600; }
 button:active:not(:disabled) { transform: scale(.95); }
 :focus-visible { outline: 3px solid var(--grape-hi); outline-offset: 2px; }
 input:not([type=range], [type=checkbox], [type=radio]), select {
@@ -65,8 +70,8 @@ button:disabled { opacity: .55; cursor: default; }
 
 /* Вход: во весь экран твоё лицо, а форма — то, что оно говорит */
 #lobby {
-  height: 100%; padding: clamp(1rem, 3vw, 2.5rem); overflow: auto; background: var(--person); transition: background .3s;
-  display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1.25fr) minmax(19rem, 25rem); column-gap: clamp(1.5rem, 5vw, 5rem); align-items: center;
+  height: 100%; --gap: clamp(1rem, 3vw, 2.5rem); padding: max(var(--gap), env(safe-area-inset-top)) max(var(--gap), env(safe-area-inset-right)) max(var(--gap), env(safe-area-inset-bottom)) max(var(--gap), env(safe-area-inset-left)); overflow: auto; background: var(--person); transition: background .3s;
+  display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 60rem) minmax(19rem, 25rem); justify-content: center; column-gap: clamp(1.5rem, 5vw, 5rem); align-items: center;
 }
 #lobby h1 { grid-column: 1 / -1; font-size: clamp(2.4rem, 7.5vw, 6.5rem); line-height: .95; letter-spacing: -.03em; }
 #my-face { height: 100%; max-height: 40rem; min-height: 0; }
@@ -78,23 +83,32 @@ button:disabled { opacity: .55; cursor: default; }
 .bubble .plain { font-size: .92rem; }
 
 /* Звонок */
-#call { height: 100%; display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) 21.5rem; }
+#call { height: 100%; padding-inline: env(safe-area-inset-left) env(safe-area-inset-right); display: grid; grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr) 21.5rem; }
 #call.no-side { grid-template-columns: minmax(0, 1fr) 0; }
 #call.no-side aside { display: none; }
 #call :focus-visible { outline-color: var(--lemon); }
 #call aside :focus-visible { outline-color: var(--grape-hi); }
 header { grid-column: 1 / -1; display: flex; align-items: center; gap: .9rem; padding: .8rem 1rem; color: var(--milk); }
-header strong { font: 400 1.35rem/1 var(--display); letter-spacing: -.02em; }
+#call .logo { flex: none; padding: .3rem 0; border-radius: 8px; background: none; font: 400 1.35rem/1 var(--display); letter-spacing: -.02em; }
+.logo img { display: none; width: 2.1rem; height: 2.1rem; }
 .status { background: var(--grape-hi); }
 .status::before { content: ''; display: inline-block; width: .6rem; height: .6rem; margin-right: .5rem; border-radius: 50%; background: var(--tomato); }
 .status.ok::before { background: #5fe0a6; }
 .invite { margin-left: auto; background: var(--lemon); color: var(--ink); }
 .invite:hover { background: #ffe47a; }
+.invite { display: flex; align-items: center; gap: .4rem; flex: none; transition: background .4s, color .4s; }
+.invite svg { display: none; width: 1.3rem; height: 1.3rem; }
+.invite .short { display: none; }
+/* Кто-то уже зашёл или ссылка скопирована: кнопка больше не зовёт */
+.invite.calm { background: var(--grape-hi); color: var(--haze); }
+.invite.calm:hover { background: #5431b5; color: var(--milk); }
 
-#stage { padding: .3rem 1rem .6rem; display: grid; gap: .8rem; grid-template-columns: repeat(auto-fit, minmax(min(19rem, 100%), 1fr)); grid-auto-rows: minmax(13rem, 1fr); overflow: auto; }
-#stage.focused { grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr)); grid-template-rows: minmax(14rem, 1fr); grid-auto-rows: 9.5rem; }
+/* Сколько колонок и рядов, решает layout(): все видны без прокрутки, неполный ряд по центру */
+#stage { --gap: .8rem; padding: .3rem 1rem .6rem; display: flex; flex-wrap: wrap; justify-content: center; align-content: start; gap: var(--gap); overflow: auto; }
+#stage:not(.focused) .tile { width: calc((100% - (var(--cols, 1) - 1) * var(--gap)) / var(--cols, 1) - .1px); height: calc((100% - (var(--rows, 1) - 1) * var(--gap)) / var(--rows, 1)); min-height: 7rem; }
+#stage.focused { display: grid; align-content: stretch; justify-content: stretch; grid-template-columns: repeat(auto-fill, minmax(12.5rem, 1fr)); grid-template-rows: minmax(14rem, 1fr); grid-auto-rows: 9.5rem; }
 #stage.focused .tile.focus { grid-column: 1 / -1; order: -1; }
-.tile { position: relative; overflow: hidden; border-radius: 24px; background: var(--person); cursor: pointer; }
+.tile { container-type: inline-size; position: relative; overflow: hidden; border-radius: 24px; background: var(--person); cursor: pointer; }
 .tile.screen { background: #000; color: var(--milk); border-radius: 14px; }
 .tile.speaking.has-video { box-shadow: 0 0 0 4px var(--person); }
 .tile video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
@@ -129,6 +143,19 @@ header strong { font: 400 1.35rem/1 var(--display); letter-spacing: -.02em; }
 #stage.focused .tile:not(.focus) .who { max-width: 100%; }
 #stage.focused .tile:not(.focus) .controls { top: 0; bottom: auto; border-radius: 0 0 0 18px; }
 #stage.focused .tile:not(.focus) .controls label { width: 8.5rem; }
+/* В узкой плитке имя и громкость рядом не помещаются: громкость уходит наверх */
+@container (max-width: 18rem) {
+  .tile .who { max-width: 100% !important; }
+  .tile .controls { top: 0; bottom: auto; max-width: 100%; }
+  .has-video .controls { border-radius: 0 0 0 18px; }
+  .tile .controls label { width: auto; min-width: 0; flex: 0 1 8.5rem; }
+}
+@container (max-width: 13rem) {
+  .avatar { inset: 14% 6% 3.2rem; }
+  .who, .controls { padding-inline: .6rem; }
+  .controls output { display: none; }
+  .controls label { flex-basis: 5.5rem !important; }
+}
 @media (hover: hover) {
   .tile.screen.has-video .who, .tile.screen .controls, #stage.focused .tile:not(.focus) .controls { opacity: 0; transition: opacity .15s; }
   .tile.screen:is(:hover, :focus-within) :is(.who, .controls), #stage.focused .tile:is(:hover, :focus-within) .controls { opacity: 1; }
@@ -136,12 +163,12 @@ header strong { font: 400 1.35rem/1 var(--display); letter-spacing: -.02em; }
 .particle { position: absolute; left: 50%; top: 62%; pointer-events: none; }
 .sticker { stroke: var(--ink); stroke-width: 2.4; overflow: visible; }
 
-aside { margin: .3rem 1rem .6rem 0; background: var(--milk); border-radius: 24px; display: grid; grid-template-rows: auto minmax(0, 1fr); min-height: 0; overflow: hidden; }
-#pads-box { padding: 1rem; display: grid; gap: .75rem; background: var(--haze); }
+aside { margin: .3rem 1rem .6rem 0; background: var(--milk); border-radius: 24px; display: grid; grid-template-rows: minmax(0, auto) minmax(8rem, 1fr); min-height: 0; overflow: hidden; }
+#pads-box { overflow: auto; padding: 1rem; display: grid; gap: .75rem; background: var(--haze); }
 .head { display: flex; gap: .4rem; align-items: center; }
 .head h2 { flex: 1; }
 .head button { padding: .3rem .75rem; font-size: .9rem; background: var(--milk); }
-#pads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; max-height: 17.5rem; overflow: auto; padding: 3px; }
+#pads { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .5rem; max-height: min(17.5rem, 30dvh); overflow: auto; padding: 3px; }
 .pad { position: relative; }
 .pad > button:first-child { display: grid; place-items: center; align-content: center; gap: .15rem; width: 100%; height: 4.6rem; padding: .3rem; background: var(--ink); color: var(--milk); border-radius: 16px; overflow: hidden; transition: border-radius .15s, background .1s; }
 .pad .sticker { width: 2.7rem; height: 2.7rem; transition: transform .15s cubic-bezier(.2, 1.8, .4, 1); }
@@ -167,9 +194,10 @@ aside { margin: .3rem 1rem .6rem 0; background: var(--milk); border-radius: 24px
 #chat { display: flex; gap: .4rem; padding: .75rem; }
 #chat input { border-radius: 99px; }
 
-footer { grid-column: 1 / -1; display: flex; justify-content: center; gap: .35rem; padding: .3rem max(.6rem, env(safe-area-inset-left)) max(.8rem, env(safe-area-inset-bottom)); color: var(--milk); }
+footer { grid-column: 1 / -1; display: flex; justify-content: center; gap: .35rem; padding: .3rem max(.6rem, env(safe-area-inset-right)) max(.8rem, env(safe-area-inset-bottom)) .6rem; color: var(--milk); }
 footer button { position: relative; display: grid; justify-items: center; gap: .25rem; min-width: 6.4rem; padding: 0 .3rem; background: none; font-size: .82rem; font-weight: 500; border-radius: 16px; }
-footer svg { width: 3.1rem; height: 3.1rem; padding: .75rem; border-radius: 50%; background: var(--grape-hi); transition: border-radius .15s; }
+footer { --b: 3.1rem; }
+footer svg { width: var(--b); height: var(--b); padding: calc(var(--b) * .24); border-radius: 50%; background: var(--grape-hi); transition: border-radius .15s; }
 footer button:hover svg { border-radius: 18px; }
 footer .off svg { background: var(--milk); color: var(--ink); }
 footer .on svg { background: #5fe0a6; color: var(--ink); }
@@ -178,11 +206,11 @@ footer [data-unread]::after { content: attr(data-unread); position: absolute; to
 
 dialog { width: min(29rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); padding: 1.6rem; border: 0; border-radius: 28px; background: var(--milk); color: var(--ink); overflow: auto; }
 #settings { padding: 0; overflow: hidden; }
-#settings form { max-height: calc(100dvh - 2rem); grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 0; }
+#settings form { grid-template-columns: minmax(0, 1fr); max-height: calc(100dvh - 2rem); grid-template-rows: auto minmax(0, 1fr) auto auto; gap: 0; }
 #settings h2 { padding: 1.6rem 1.6rem .9rem; }
 #settings .row { padding: 1rem 1.6rem 1.5rem; }
 #settings .error { padding: .8rem 1.6rem 0; }
-.scroll { display: grid; gap: .85rem; padding: .3rem 1.6rem; overflow: auto; }
+.scroll { display: grid; grid-template-columns: minmax(0, 1fr); gap: .85rem; padding: .3rem 1.6rem; overflow: auto; }
 #s-marker { display: grid; gap: .6rem; justify-items: start; }
 details > * + * { margin-top: .8rem; }
 summary { width: max-content; padding: .3rem 0; border-radius: 6px; color: var(--quiet); font-weight: 600; cursor: pointer; }
@@ -198,21 +226,62 @@ dialog form, #link[open], #marker[open], #presets, #peers-report { display: grid
 #toast:empty { display: none; }
 
 @media (max-width: 860px) {
-  #lobby { grid-template: auto minmax(9rem, 1fr) auto / minmax(0, 1fr); row-gap: 1rem; }
-  #lobby h1 { font-size: clamp(2.4rem, 14vw, 5rem); }
+  #lobby { grid-template: auto minmax(6rem, 1fr) auto / minmax(0, 1fr); row-gap: 1rem; }
+  #lobby h1 { font-size: clamp(2.2rem, 14vw, 5rem); }
   .bubble { width: 100%; max-width: 27rem; margin-inline: auto; padding: 1.4rem; }
   .bubble::before { right: auto; left: 46%; top: auto; bottom: calc(100% - 2px); width: 2.2rem; height: 1.8rem; clip-path: polygon(0 100%, 60% 0, 100% 100%); }
-  #call, #call.no-side { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
-  aside { grid-area: 2 / 1; z-index: 2; margin: 0 .6rem .4rem; }
-  #stage { grid-area: 2 / 1; padding-inline: .6rem; }
-  #stage.focused { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  header { padding-inline: .6rem; }
-  header strong { display: none; }
+}
+@media (max-width: 860px), (max-height: 500px) {
+  header { gap: .5rem; padding: calc(.5rem + env(safe-area-inset-top)) .6rem .5rem; }
   header button { white-space: nowrap; font-size: .92rem; }
-  footer { gap: 0; justify-content: space-between; }
+  .logo img { display: block; }
+  .logo span, .invite .long { display: none; }
+  .invite .short { display: inline; }
+  .status { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  footer { --b: min(3.1rem, calc((100vw - 1.8rem) / 7)); gap: 0; justify-content: space-between; }
   footer button { min-width: 0; padding: 0; }
   footer span { display: none; }
   footer [data-unread]::after { right: -.2rem; }
+  /* Чат поверх всего: то, что под ним, не должно выглядывать по краям */
+  #call:not(.no-side) #stage { visibility: hidden; }
+  #call, #call.no-side { grid-template: auto minmax(0, 1fr) auto / minmax(0, 1fr); }
+  aside { grid-area: 2 / 1; z-index: 2; margin: 0 .6rem .4rem; }
+  #stage { grid-area: 2 / 1; padding-inline: .6rem; --gap: .5rem; }
+  #stage.focused { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: minmax(12rem, 1fr); grid-auto-rows: clamp(6rem, 17dvh, 9.5rem); }
+}
+/* Широкий и низкий экран: люди сбоку от стрима, а не под ним */
+@media (min-aspect-ratio: 2/1), (max-height: 500px) and (min-width: 480px) {
+  #stage.focused { grid-template: none / minmax(0, 1fr) clamp(8rem, 15vw, 20rem); grid-auto-rows: minmax(4.2rem, 1fr); }
+  #stage.focused .tile { grid-column: 2; }
+  #stage.focused .tile.focus { grid-column: 1; grid-row: 1 / span var(--others, 1); }
+}
+/* Лежачий телефон и низкое окно: кнопки уходят вбок, высота остаётся картинке */
+@media (max-height: 500px) and (min-width: 480px) {
+  #lobby { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) min(25rem, 52vw); column-gap: 2.5rem; padding-block: 1rem; }
+  #lobby h1 { grid-column: 1; font-size: clamp(1.8rem, 5.8vw, 3.4rem); }
+  #my-face { grid-column: 1; }
+  .bubble { grid-area: 1 / 2 / -1 / 3; gap: .7rem; max-width: none; padding: 1.1rem 1.3rem; }
+  .bubble .primary { padding: .6rem; }
+  .bubble .plain { padding: .45rem .7rem; font-size: .8rem; }
+  #lobby-text { font-size: .9rem; }
+  .bubble::before { right: calc(100% - 2px); left: auto; top: 58%; bottom: auto; width: 2.2rem; height: 1.8rem; clip-path: polygon(100% 0, 0 100%, 100% 75%); }
+  #call, #call.no-side { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) auto; }
+  footer { grid-area: 1 / 2 / -1 / 3; }
+  header { grid-area: 1 / 1; }
+  #stage { padding-block: .2rem .5rem; }
+  /* Плитка сбоку низкая: лицо рядом с именем, а не над ним */
+  #stage.focused .tile:not(.focus) .avatar { inset: 6% 5% 6% 55%; }
+  #stage.focused .tile:not(.focus, .has-video) .who { max-width: 58%; }
+  header { padding-block: calc(.35rem + env(safe-area-inset-top)) .35rem; }
+  footer { --b: min(2.9rem, calc((100dvh - 1.6rem) / 7)); flex-direction: column; align-items: center; padding: .4rem max(.6rem, env(safe-area-inset-right)) max(.4rem, env(safe-area-inset-bottom)) .1rem; }
+  aside { grid-template: minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1.1fr); }
+  #pads-box { overflow: auto; }
+  #pads { max-height: none; }
+  .pad > button:first-child { height: 3.6rem; }
+  dialog { padding: 1.1rem 1.4rem; }
+  #settings h2 { padding: 1rem 1.4rem .6rem; }
+  #settings .row { padding: .7rem 1.4rem .9rem; }
+  #toast { bottom: 1rem; }
 }
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }

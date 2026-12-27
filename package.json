@@ -8,6 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --port 4173 --strictPort",
     "test": "node test/call.mjs",
+    "test:screens": "node test/screens.mjs",
     "test:marker": "node test/marker.mjs"
   },
   "dependencies": {
