@@ -150,7 +150,9 @@ try {
   check('видео идёт лучшим кодеком', big.codec === best, `${big.codec} ${big.height}p`)
   await b.setViewportSize({width: 900, height: 420})
   await b.waitForTimeout(3500)
-  const small = await screenOut()
+  // Пока кодировщик пересоздаётся под новый размер, высоты в отчёте нет.
+  let small = await screenOut()
+  for (let i = 0; i < 10 && !small.height; i++) { await b.waitForTimeout(500); small = await screenOut() }
   check('маленькое окно у друга, маленький кадр', small.height < big.height && small.scale > big.scale, `${big.height}p -> ${small.height}p`)
   const shown = await b.evaluate(() => { const v = document.querySelector('.tile.screen video'); return [Math.min(v.clientHeight, v.clientWidth * v.videoHeight / v.videoWidth), v.videoHeight] })
   check('но не мельче окна', shown[1] >= shown[0] * 0.95, shown.map(Math.round).join(' и '))
