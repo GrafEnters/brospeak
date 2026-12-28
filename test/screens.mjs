@@ -12,7 +12,9 @@ const browser = await chromium.launch({
   channel: process.env.CHANNEL ?? 'chrome',
   args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--mute-audio']
 })
-const SIZES = [[280, 653], [320, 568], [360, 740], [390, 844], [568, 320], [740, 360], [844, 390], [768, 1024], [1024, 600], [1366, 768], [2560, 1080], [3840, 2160]]
+// PART=1/2 проверяет половину размеров, чтобы запускать их рядом
+const [part, parts] = (process.env.PART ?? '1/1').split('/').map(Number)
+const SIZES = [[280, 653], [320, 568], [360, 740], [390, 844], [568, 320], [740, 360], [844, 390], [768, 1024], [1024, 600], [1366, 768], [2560, 1080], [3840, 2160]].filter((_, i) => i % parts === part - 1)
 let failed = 0
 
 const audit = () => {
@@ -54,6 +56,16 @@ try {
     await page.goto(`http://localhost:${port}/?debug&net=mqtt`)
     await page.fill('#name', 'Константин')
     await look('вход')
+    await page.evaluate(() => localStorage.setItem('brospeak-chats', JSON.stringify(Array.from({length: 9}, (_, i) => {
+      const room = `aaaaaaa${i}.${'b'.repeat(24)}`
+      return {room, hash: room, title: i ? '' : 'Пятничные катки', people: ['Константин', 'Аня', 'Александра Константиновна'], at: Date.now() - i * 5e7}
+    }))))
+    await page.reload()
+    await look('чаты')
+    await page.click('#past-list .rename')
+    await look('подпись')
+    await page.keyboard.press('Escape')
+    await page.fill('#name', 'Константин')
     await page.click('[data-open=settings]')
     await look('настройки')
     await page.click('#settings button[value=""]')

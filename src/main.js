@@ -8,6 +8,7 @@ import {colorOf, drawFace, openMouth} from './face.js'
 import {burst, icon} from './icons.js'
 import {Ink, MarkerApp} from './marker.js'
 import {codecOrder} from './codecs.js'
+import {forget, pastChat, pastChats, remember, when} from './past.js'
 import {setTrackProfile} from './rtc.js'
 import {addSound, builtinSounds, removeSound, savedSounds} from './sounds.js'
 
@@ -69,6 +70,7 @@ function readLink() {
 }
 
 let link = readLink()
+let fresh = false // комнату создали только что, а не пришли по ссылке
 const turnServer = () => settings.turn ?? link.turn ?? null
 
 function inviteUrl() {
@@ -522,6 +524,9 @@ function listen() {
     engine.chime(true)
     setTimeout(measure, 1000)
     note(`${peer.state.name} в звонке`)
+    // Список помнит, с кем был чат: по именам его проще узнать, чем по дате.
+    const people = pastChat(link.room)?.people ?? []
+    remember(link.room, {people: [peer.state.name, ...people.filter(n => n !== peer.state.name)].slice(0, 8)})
   })
   on('state', ({peer}) => renderPeer(peer))
   on('stream', ({peer, kind, stream}) => {
@@ -604,7 +609,8 @@ async function enter(event) {
   try {
     save({name})
     link = readLink()
-    if (!link.room) {
+    fresh = !link.room
+    if (fresh) {
       link.room = newRoom()
       history.replaceState(null, '', `#${link.room}`)
     }
@@ -622,6 +628,7 @@ async function enter(event) {
     const debug = new URLSearchParams(location.search)
     mesh = new Mesh({room: link.room, state: me, turn: turnServer(), relayOnly: settings.relayOnly, only: debug.get('net')})
     if (debug.has('debug')) Object.assign(window, {brospeak: {mesh, engine, marker}})
+    remember(link.room, {at: Date.now(), hash: location.hash.slice(1)})
     listen()
     mesh.publish('mic', engine.out.stream)
 
@@ -668,7 +675,13 @@ async function keepAwake() {
   }
 }
 
+/** Чат создали, но никого не звали и никто не пришёл: в списке он только мешал бы */
+function dropEmpty() {
+  if (fresh && mesh && !$('invite').classList.contains('calm')) forget(link.room)
+}
+
 async function leave() {
+  dropEmpty()
   timers.forEach(clearInterval)
   timers = []
   for (const kind of ['cam', 'screen']) mesh?.streams.get(kind)?.getTracks().forEach(t => t.stop())
@@ -698,9 +711,71 @@ function renderLobby() {
   $('name').value ||= settings.name
   renderMyFace()
   $('enter').textContent = link.room ? 'Войти в звонок' : 'Создать звонок'
-  $('lobby-text').textContent = link.room
-    ? 'Тебя ждут в комнате. Войди, и браузер попросит доступ к микрофону.'
-    : 'Звонок для своих. Создай комнату и отправь друзьям ссылку.'
+  const known = link.room && pastChat(link.room)
+  $('lobby-text').textContent = known
+    ? `${titleOf(known)}. Войди, и окажешься в той же комнате.`
+    : link.room
+      ? 'Тебя ждут в комнате. Войди, и браузер попросит доступ к микрофону.'
+      : 'Звонок для своих. Создай комнату и отправь друзьям ссылку.'
+  renderPast()
+}
+
+// ---------- Последние чаты ----------
+
+const titleOf = past => past.title || past.people.join(', ') || 'Чат без названия'
+
+function renderPast() {
+  const list = pastChats()
+  $('past').hidden = Boolean(link.room) || !list.length
+  $('all-chats').hidden = !link.room || !list.length
+  $('past-list').replaceChildren(...list.map(pastRow))
+}
+
+function pastRow(past) {
+  const row = el('li')
+  const show = () => {
+    const open = el('button', {type: 'button', className: 'open', title: 'Войти в этот чат'}, el('b', {textContent: titleOf(past)}), el('small', {textContent: when(past.at)}))
+    open.onclick = () => {
+      if ($('enter').disabled || !$('join').reportValidity()) return
+      // «Назад» в браузере вернёт к списку.
+      history.pushState(null, '', `#${past.hash}`)
+      $('join').requestSubmit()
+    }
+    const rename = el('button', {type: 'button', className: 'rename', title: 'Подписать', ariaLabel: `Подписать: ${titleOf(past)}`})
+    rename.innerHTML = '<svg><use href="#i-pen"/></svg>'
+    rename.onclick = edit
+    row.replaceChildren(open, rename)
+    return rename
+  }
+  const edit = () => {
+    const input = el('input', {value: past.title, maxLength: 60, placeholder: past.people.join(', ') || 'Например, Пятничные катки', ariaLabel: 'Название чата'})
+    const store = () => {
+      past.title = input.value.trim()
+      if (pastChat(past.room)) remember(past.room, {title: past.title})
+    }
+    const finish = () => { store(); show().focus() }
+    input.onkeydown = event => {
+      if (event.key === 'Enter') { event.preventDefault(); finish() }
+      if (event.key === 'Escape') {
+        input.onchange = null // исчезая, поле иначе сохранило бы отменённое
+        show().focus()
+      }
+    }
+    // Ткнули мимо — название всё равно сохранится.
+    input.onchange = store
+    const ready = el('button', {type: 'button', className: 'primary', textContent: 'Готово'})
+    ready.onclick = finish
+    const remove = el('button', {type: 'button', className: 'plain', textContent: 'Убрать из списка'})
+    remove.onclick = () => {
+      if (!confirm(`Убрать «${titleOf(past)}» из списка? Вернуться в этот чат можно будет только по ссылке-приглашению.`)) return
+      forget(past.room)
+      renderPast()
+    }
+    row.replaceChildren(el('div', {className: 'naming'}, input, ready, remove))
+    input.focus()
+  }
+  show()
+  return row
 }
 
 // ---------- Чат ----------
@@ -909,6 +984,7 @@ $('lobby').onpointermove = event => {
   $('my-face').style.setProperty('--look', `${(dx / far).toFixed(1)}px, ${(dy / far).toFixed(1)}px`)
 }
 $('b-leave').onclick = leave
+$('all-chats').onclick = () => { history.pushState(null, '', location.pathname + location.search); renderLobby() }
 // Логотип ведёт на чистую страницу. Кнопка «Назад» в браузере вернёт прежнюю комнату.
 $('home').onclick = () => {
   history.pushState(null, '', location.pathname + location.search)
@@ -1013,7 +1089,7 @@ document.addEventListener('visibilitychange', () => {
   else if (!me.watching) update({watching: true})
 })
 navigator.mediaDevices?.addEventListener?.('devicechange', () => $('settings').open && fillDevices())
-addEventListener('pagehide', () => { marker.stop(); mesh?.leave() })
+addEventListener('pagehide', () => { dropEmpty(); marker.stop(); mesh?.leave() })
 addEventListener('beforeunload', event => { if (mesh?.peers.size) event.preventDefault() })
 
 renderLobby()
