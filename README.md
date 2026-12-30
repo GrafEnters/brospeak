@@ -64,6 +64,7 @@ npm run dev
 npm run build
 npm test
 npm run test:marker   # рисование и программа, только Windows
+npm run test:memory   # сколько памяти занимает вкладка
 npm run test:past     # последние чаты
 npm run test:screens  # телефоны, лежачие и огромные экраны
 ```

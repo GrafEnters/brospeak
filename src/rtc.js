@@ -143,12 +143,21 @@ async function watchEncoder(sender) {
 
 /** Сколько прошлых кусочков голоса повторять. Начинаем с одного, пока не знаем связь. */
 class Spare {
+  // Один поток на все соединения: каждый отдельный стоил бы нескольких мегабайт.
+  static #worker = null
+  static #users = new Set()
+  static #last = 0
   depth = 1
   #calm = 0
-  #worker = new Worker(new URL('./red.worker.js', import.meta.url), {type: 'module'})
+  #id = ++Spare.#last
+
+  constructor() {
+    Spare.#users.add(this.#id)
+    Spare.#worker ??= new Worker(new URL('./red.worker.js', import.meta.url), {type: 'module'})
+  }
 
   attach(sender) {
-    sender.transform = new RTCRtpScriptTransform(this.#worker)
+    sender.transform = new RTCRtpScriptTransform(Spare.#worker, {id: this.#id})
   }
 
   /** loss: доля потерь по отчёту друга. Поднимаем сразу, снимаем после 20 секунд покоя. */
@@ -159,11 +168,14 @@ class Spare {
     if (want === this.depth) return
     this.#calm = now
     this.depth = want
-    this.#worker.postMessage(want)
+    Spare.#worker?.postMessage({id: this.#id, depth: want})
   }
 
   close() {
-    this.#worker.terminate()
+    if (!Spare.#users.delete(this.#id)) return
+    if (Spare.#users.size) return Spare.#worker.postMessage({id: this.#id})
+    Spare.#worker.terminate()
+    Spare.#worker = null
   }
 }
 

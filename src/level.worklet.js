@@ -13,13 +13,14 @@ registerProcessor('leveler', class extends AudioWorkletProcessor {
     this.gain = 0
     this.low = 0
     this.enabled = true
-    this.port.onmessage = ({data}) => { this.enabled = data }
+    this.alive = true
+    this.port.onmessage = ({data}) => { if (data === 'stop') this.alive = false; else this.enabled = data }
   }
 
   process([input], [output]) {
     const x = input[0]
     const y = output[0]
-    if (!x) return true
+    if (!x) return this.alive
     // Гул ниже ~100 Гц в расчёт не берём: ухо его почти не слышит.
     let sum = 0
     for (let i = 0; i < x.length; i++) {
@@ -41,7 +42,7 @@ registerProcessor('leveler', class extends AudioWorkletProcessor {
     let g = 10 ** (before / 20)
     const slope = (10 ** (this.gain / 20) - g) / x.length
     for (let i = 0; i < x.length; i++) y[i] = x[i] * (g += slope)
-    return true
+    return this.alive
   }
 })
 
@@ -57,6 +58,8 @@ registerProcessor('limiter', class extends AudioWorkletProcessor {
     this.hold = 0
     this.want = 1
     this.release = 1 - Math.exp(-1 / (sampleRate * 0.12))
+    this.alive = true
+    this.port.onmessage = () => { this.alive = false }
   }
 
   process([input], [output]) {
@@ -83,6 +86,6 @@ registerProcessor('limiter', class extends AudioWorkletProcessor {
       }
       this.at = (this.at + 1) % this.size
     }
-    return true
+    return this.alive
   }
 })

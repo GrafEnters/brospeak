@@ -801,13 +801,26 @@ function message(name, text, self = false) {
 
 // ---------- Саундпад ----------
 
-function playSound(sound, pad) {
-  if (!engine) return
+let hushes = 0 // сколько раз нажали «Стоп»
+async function startSound(sound, pad) {
+  const [current, before] = [engine, hushes]
+  const end = () => { if (--pad.plays === 0) pad.classList.remove('playing') }
   pad.plays = (pad.plays ?? 0) + 1
   pad.classList.add('playing')
-  engine.play(sound.buffer, () => {
-    if (--pad.plays === 0) pad.classList.remove('playing')
-  })
+  try {
+    const buffer = await sound.load()
+    // Пока звук распаковывался, могли выйти или нажать «Стоп».
+    if (engine === current && hushes === before) current.play(buffer, end)
+    else end()
+  } catch {
+    end()
+    toast(`Звук «${sound.name}» не открылся`)
+  }
+}
+
+function playSound(sound, pad) {
+  if (!engine) return
+  startSound(sound, pad)
   mesh.sound(sound.name)
   burst(tiles.get('me').root, sound.name)
 }
@@ -1032,7 +1045,7 @@ $('chat').onsubmit = event => {
   $('message').value = ''
 }
 
-$('stop').onclick = () => engine.stopSounds()
+$('stop').onclick = () => { hushes++; engine.stopSounds() }
 $('sound-file').onchange = async event => {
   const files = [...event.target.files]
   event.target.value = ''

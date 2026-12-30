@@ -1,9 +1,9 @@
 // Запас от потерь (RED, RFC 2198): вместе со свежим кусочком голоса едут один-два прошлых.
 // Браузер умеет только «всегда один». Здесь глубина меняется на ходу: связь чистая, запаса нет.
 
-let depth = 1
+const depths = new Map() // соединение -> сколько прошлых кусочков повторять
 
-onmessage = ({data}) => { depth = data }
+onmessage = ({data: {id, depth}}) => { depth === undefined ? depths.delete(id) : depths.set(id, depth) }
 
 /** Последний блок пакета RED, то есть свежий звук. null, если пакет не разобрать. */
 function fresh(data) {
@@ -18,6 +18,7 @@ function fresh(data) {
 
 onrtctransform = ({transformer}) => {
   const past = []
+  const {id} = transformer.options
   transformer.readable.pipeThrough(new TransformStream({
     transform(frame, controller) {
       const {mimeType} = frame.getMetadata()
@@ -25,7 +26,7 @@ onrtctransform = ({transformer}) => {
       if (now) {
         const time = frame.getMetadata().rtpTimestamp
         // Пакеты тишины не повторяем. Поля заголовка: 14 бит на сдвиг времени, 10 на длину.
-        const spare = past.slice(Math.max(0, past.length - depth))
+        const spare = past.slice(Math.max(0, past.length - (depths.get(id) ?? 1)))
           .map(p => ({...p, ago: time - p.time >>> 0}))
           .filter(p => p.body.length > 3 && p.body.length < 1024 && p.ago > 0 && p.ago < 16384)
         const size = spare.reduce((sum, p) => sum + 4 + p.body.length, 1 + now.body.length)

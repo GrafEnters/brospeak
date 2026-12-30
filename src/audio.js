@@ -29,6 +29,7 @@ export class AudioEngine {
   #playing = new Set()
   #mic = []
   #leveler = null
+  #worklets = []
   micStream = null
 
   constructor() {
@@ -55,6 +56,7 @@ export class AudioEngine {
       send = new AudioWorkletNode(ctx, 'limiter', {outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit'})
       play = new AudioWorkletNode(ctx, 'limiter', {outputChannelCount: [2]})
       this.#leveler = new AudioWorkletNode(ctx, 'leveler', {outputChannelCount: [1], channelCount: 1, channelCountMode: 'explicit'})
+      this.#worklets = [send, play, this.#leveler]
       this.#leveler.connect(this.micGain)
       send.connect(this.out)
       play.connect(ctx.destination)
@@ -212,9 +214,12 @@ export class AudioEngine {
     })
   }
 
-  close() {
+  async close() {
     this.dropMic()
     for (const key of [...this.#remotes.keys()]) this.detach(key)
-    return this.ctx.close()
+    // Пока обработчик не сказал «всё», Chrome держит в памяти его и весь закрытый звук.
+    for (const node of this.#worklets) node.port.postMessage('stop')
+    await new Promise(done => setTimeout(done, 100))
+    await this.ctx.close()
   }
 }
